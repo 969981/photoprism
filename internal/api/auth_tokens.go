@@ -52,14 +52,18 @@ func InvalidPreviewToken(c *gin.Context, resources acl.Resources) bool {
 	}
 
 	if invalidPreviewToken(c, resources) {
-		if entity.PreviewSessionRequired {
-			c.Header(header.CacheControl, header.CacheControlNoStore)
-		}
-
+		AddPreviewRefusalHeader(c)
 		return true
 	}
 
 	return false
+}
+
+// AddPreviewRefusalHeader marks a refused preview response as not to be stored while previews require a session.
+func AddPreviewRefusalHeader(c *gin.Context) {
+	if entity.PreviewSessionRequired {
+		c.Header(header.CacheControl, header.CacheControlNoStore)
+	}
 }
 
 // invalidPreviewToken implements InvalidPreviewToken.

@@ -621,3 +621,55 @@ func TestPreviewWarningIntervals(t *testing.T) {
 	assert.Equal(t, time.Hour, previewWithoutSessionWarning.Interval)
 	assert.Equal(t, time.Hour, previewCookieInvalidWarning.Interval)
 }
+
+func TestAddPreviewRefusalHeader(t *testing.T) {
+	newContext := func() (*gin.Context, *httptest.ResponseRecorder) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		return c, w
+	}
+
+	t.Run("SessionRequired", func(t *testing.T) {
+		withPreviewSessionRequired(t)
+		c, w := newContext()
+		AddPreviewRefusalHeader(c)
+		assert.Equal(t, header.CacheControlNoStore, w.Header().Get(header.CacheControl))
+	})
+	t.Run("Token", func(t *testing.T) {
+		prev := entity.PreviewSessionRequired
+		entity.PreviewSessionRequired = false
+		t.Cleanup(func() { entity.PreviewSessionRequired = prev })
+		c, w := newContext()
+		AddPreviewRefusalHeader(c)
+		assert.Empty(t, w.Header().Get(header.CacheControl))
+	})
+}
+
+func TestGetVideo_AttachmentRefused(t *testing.T) {
+	t.Run("SessionRequired", func(t *testing.T) {
+		withPreviewSessionRequired(t)
+		app := newPreviewSessionApp(t)
+		createPreviewSessionOriginals(t)
+		alice := previewSignInUser(t, app, "alice", "Alice123!")
+		videoPath := previewSessionUrls(alice.Preview)["Video"]
+
+		setDownloadSettings(t, false, false, false)
+		assertPreviewRefused(t, previewRequest(app, videoPath+"?download=1", "", alice.Cookie))
+		assertPreviewAdmitted(t, previewRequest(app, videoPath, "", alice.Cookie), "inline playback")
+	})
+	t.Run("Token", func(t *testing.T) {
+		conf := withPreviewAuth(t)
+		require.False(t, entity.PreviewSessionRequired)
+		setTestSessionCookie(t, conf, true)
+		app := newPreviewSessionApp(t)
+		createPreviewSessionOriginals(t)
+		alice := previewSignInUser(t, app, "alice", "Alice123!")
+		videoPath := previewSessionUrls(alice.Preview)["Video"]
+
+		setDownloadSettings(t, false, false, false)
+		w := previewRequest(app, videoPath+"?download=1", "")
+		assert.Equal(t, http.StatusForbidden, w.Code)
+		assert.Empty(t, w.Header().Get(header.CacheControl), "token mode keeps the previous headers")
+		assert.NotEqual(t, http.StatusForbidden, previewRequest(app, videoPath, "").Code, "inline playback")
+	})
+}
