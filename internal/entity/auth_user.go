@@ -138,6 +138,15 @@ func WhereAuthIssuer(stmt *gorm.DB, issuer string) *gorm.DB {
 
 // FindUser returns the matching user or nil if it was not found.
 func FindUser(find User) *User {
+	if m := findUserRow(find); m != nil {
+		return m.LoadRelated()
+	}
+
+	return nil
+}
+
+// findUserRow finds a user like FindUser, without loading its details, settings and shares.
+func findUserRow(find User) *User {
 	m := &User{}
 
 	// Build query.
@@ -165,8 +174,7 @@ func FindUser(find User) *User {
 		return nil
 	}
 
-	// Fetch related records.
-	return m.LoadRelated()
+	return m
 }
 
 // FirstOrCreateUser returns an existing record, inserts a new record, or returns nil in case of an error.

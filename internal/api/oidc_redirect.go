@@ -713,6 +713,9 @@ func OIDCRedirect(router *gin.RouterGroup) {
 		// Update login timestamp.
 		user.UpdateLoginTime()
 
+		// Set the session cookie, if enabled, which preview requests can be checked against.
+		SetSessionCookie(c, sess)
+
 		// Step 3: Render HTML template to set the access token in localStorage.
 		c.HTML(http.StatusOK, "auth.gohtml", response)
 	})

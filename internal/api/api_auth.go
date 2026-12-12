@@ -126,7 +126,12 @@ func authAny(c *gin.Context, audience string, resource acl.Resource, perms acl.P
 	// Set client IP.
 	s.SetClientIP(clientIp)
 
-	return authorizeSession(clientIp, s, resource, perms)
+	// Set the session cookie of an authorized session if the request carries none for it.
+	if s = authorizeSession(clientIp, s, resource, perms); s.Valid() {
+		RefreshSessionCookie(c, s)
+	}
+
+	return s
 }
 
 // authorizeSession applies the credential, scope, owner, and ACL checks to a resolved session, and returns

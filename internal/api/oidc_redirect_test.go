@@ -1897,3 +1897,17 @@ func TestOidcSuffixedUsername(t *testing.T) {
 	assert.Len(t, name, txt.ClipUsername)
 	assert.Regexp(t, `^a{58}[0-9]{6}$`, name)
 }
+
+func TestOIDCRedirect_SessionCookie(t *testing.T) {
+	conf := useOidcTestConfig(t)
+	setTestSessionCookie(t, conf, true)
+	app := newOidcTestApp(conf)
+
+	r := oidcLogin(t, app, "")
+	require.Equal(t, http.StatusOK, r.Code, r.Body.String())
+
+	_, id := requireSessionCookie(t, r)
+	sess, err := entity.FindSession(id)
+	require.NoError(t, err)
+	assert.Equal(t, findOidcTestUser("sub00000001").UserUID, sess.UserUID)
+}

@@ -29,6 +29,18 @@ func lookupSession(clientIp, authToken, audience string) (*entity.Session, error
 		return get.Session().Public(), nil
 	}
 
+	if audience == "" {
+		return findSessionByToken(clientIp, authToken, entity.FindSession)
+	}
+
+	return findSessionByToken(clientIp, authToken, func(id string) (*entity.Session, error) {
+		return entity.FindAudienceSession(id, audience)
+	})
+}
+
+// findSessionByToken finds the session of the auth token with the specified lookup. A client over the
+// authentication failure limit is refused, and a token without an active session is charged to it.
+func findSessionByToken(clientIp, authToken string, find func(id string) (*entity.Session, error)) (*entity.Session, error) {
 	// Check auth token format and return nil if it is invalid.
 	if authToken == "" {
 		return nil, authn.ErrTokenRequired
@@ -42,14 +54,7 @@ func lookupSession(clientIp, authToken, audience string) (*entity.Session, error
 	}
 
 	// Try to find an active session based on the hashed auth token.
-	var sess *entity.Session
-	var err error
-
-	if audience == "" {
-		sess, err = entity.FindSession(rnd.SessionID(authToken))
-	} else {
-		sess, err = entity.FindAudienceSession(rnd.SessionID(authToken), audience)
-	}
+	sess, err := find(rnd.SessionID(authToken))
 
 	// Count a token without an active session towards the failure rate limit and return nil.
 	if err != nil {
