@@ -107,15 +107,21 @@ func decodeImage(reader *io.SectionReader) (image.Image, string, error) {
 		return nil, name, err
 	}
 
-	// The memory the decoder is estimated to need is checked as well, and a large decode
-	// collects garbage first.
-	estimate, err := checkDecodeMemory(reader, format, cfg)
+	// The memory the decoder is estimated to need is checked as well, and a large decode waits for
+	// memory that other large decodes hold and collects garbage first.
+	estimate, allocated, err := checkDecodeMemory(reader, format, cfg)
 
 	if err != nil {
 		return nil, name, err
 	}
 
-	PrepareDecode(estimate)
+	end, err := BeginDecode(estimate, allocated)
+
+	if err != nil {
+		return nil, name, err
+	}
+
+	defer end()
 
 	switch format {
 	case imageFormatJPEG:
@@ -141,21 +147,22 @@ func decodeImage(reader *io.SectionReader) (image.Image, string, error) {
 	}
 }
 
-// checkDecodeMemory returns the memory a decode is estimated to allocate in total, or an error when its
-// estimate exceeds MaxDecodeBytes or a JPEG has too many scans, leaving the reader at the start.
-func checkDecodeMemory(reader *io.SectionReader, format imageFormat, cfg image.Config) (int64, error) {
+// checkDecodeMemory returns the memory a decode is estimated to need and to allocate in total, or an
+// error when the estimate exceeds MaxDecodeBytes or a JPEG has too many scans, leaving the reader at the start.
+func checkDecodeMemory(reader *io.SectionReader, format imageFormat, cfg image.Config) (estimate, allocated int64, err error) {
 	if format != imageFormatJPEG {
-		estimate, allocated, desc := imageDecodeBytes(reader, format, cfg)
-		return allocated, ExceedsDecodeBudget(estimate, desc)
+		var desc string
+		estimate, allocated, desc = imageDecodeBytes(reader, format, cfg)
+		return estimate, allocated, ExceedsDecodeBudget(estimate, desc)
 	}
 
-	estimate, err := CheckJpegDecode(reader, cfg)
+	estimate, err = CheckJpegDecode(reader, cfg)
 
 	if _, seekErr := reader.Seek(0, io.SeekStart); err == nil {
 		err = seekErr
 	}
 
-	return estimate, err
+	return estimate, estimate, err
 }
 
 // decodeImageConfig decodes only the image config from a bounded reader.

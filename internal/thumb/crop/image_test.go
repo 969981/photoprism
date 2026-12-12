@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
@@ -342,6 +343,20 @@ func TestOpenIdealThumbFile(t *testing.T) {
 		require.Len(t, hook.AllEntries(), 1)
 		assert.Contains(t, hook.LastEntry().Message, "needs an estimated")
 		assert.Contains(t, hook.LastEntry().Message, "_1280x1024_fit.jpg, using smaller thumbnails where needed")
+	})
+	t.Run("SmallerWhenBusy", func(t *testing.T) {
+		// The 720x720 rendition is admitted at once while the 1280x1024 one would wait for the held budget.
+		fit720, fit1280 := decodeEstimate(t, requested), decodeEstimate(t, strings.Replace(requested, "720x720", "1280x1024", 1))
+		admit, maxBytes, wait := fs.MinDecodeAdmitBytes, fs.MaxDecodeBytes, fs.DecodeWaitTimeout
+		fs.MinDecodeAdmitBytes, fs.MaxDecodeBytes, fs.DecodeWaitTimeout = (fit720+fit1280)/2, 64<<20, 20*time.Millisecond
+		t.Cleanup(func() { fs.MinDecodeAdmitBytes, fs.MaxDecodeBytes, fs.DecodeWaitTimeout = admit, maxBytes, wait })
+		release, err := fs.AcquireDecode(64 << 20)
+		require.NoError(t, err)
+		t.Cleanup(release)
+		img, opened, err := openIdealThumbFile(requested, hash, NewArea("face", 0.5, 0.5, 0.32, 0.32), size)
+		require.NoError(t, err)
+		require.NotNil(t, img)
+		assert.True(t, strings.HasSuffix(opened, "_720x720_fit.jpg"), opened)
 	})
 	t.Run("NoSmallerRendition", func(t *testing.T) {
 		maxBytes := fs.MaxDecodeBytes

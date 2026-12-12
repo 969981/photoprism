@@ -204,14 +204,14 @@ func TestCheckJpegPixels(t *testing.T) {
 		f, err := os.Open("testdata/example.jpg")
 		require.NoError(t, err)
 		defer f.Close()
-		assert.NoError(t, checkJpegPixels(f, "example.jpg"))
+		assert.NoError(t, checkJpegPixelsErr(f, "example.jpg"))
 	})
 	t.Run("AboveBudget", func(t *testing.T) {
 		fs.MaxImagePixels = 4
 		f, err := os.Open("testdata/example.jpg")
 		require.NoError(t, err)
 		defer f.Close()
-		assert.ErrorIs(t, checkJpegPixels(f, "example.jpg"), fs.ErrImageTooLarge)
+		assert.ErrorIs(t, checkJpegPixelsErr(f, "example.jpg"), fs.ErrImageTooLarge)
 	})
 	t.Run("DeclaredGeometryDecidesIt", func(t *testing.T) {
 		// The declaration is what a decoder allocates from, so a small file declaring a large
@@ -219,7 +219,7 @@ func TestCheckJpegPixels(t *testing.T) {
 		fs.MaxImagePixels = 150000000
 		data := oversizedJpegHeader(t, 20000, 20000)
 		assert.Less(t, len(data), 2048, "the fixture must stay far smaller than what it declares")
-		assert.ErrorIs(t, checkJpegPixels(bytes.NewReader(data), "crafted.jpg"), fs.ErrImageTooLarge)
+		assert.ErrorIs(t, checkJpegPixelsErr(bytes.NewReader(data), "crafted.jpg"), fs.ErrImageTooLarge)
 	})
 	t.Run("Scans", func(t *testing.T) {
 		fs.MaxImagePixels = max
@@ -228,9 +228,9 @@ func TestCheckJpegPixels(t *testing.T) {
 		f, err := os.Open("testdata/progressive.jpg")
 		require.NoError(t, err)
 		defer f.Close()
-		assert.NoError(t, checkJpegPixels(f, "progressive.jpg"))
+		assert.NoError(t, checkJpegPixelsErr(f, "progressive.jpg"))
 		fs.MaxJpegScans = 9
-		assert.ErrorIs(t, checkJpegPixels(f, "progressive.jpg"), fs.ErrImageTooComplex)
+		assert.ErrorIs(t, checkJpegPixelsErr(f, "progressive.jpg"), fs.ErrImageTooComplex)
 		pos, err := f.Seek(0, io.SeekCurrent)
 		require.NoError(t, err)
 		assert.Zero(t, pos)
@@ -242,9 +242,9 @@ func TestCheckJpegPixels(t *testing.T) {
 		f, err := os.Open("testdata/progressive.jpg")
 		require.NoError(t, err)
 		defer f.Close()
-		assert.NoError(t, checkJpegPixels(f, "progressive.jpg"))
+		assert.NoError(t, checkJpegPixelsErr(f, "progressive.jpg"))
 		fs.MaxDecodeBytes = 1 << 20
-		err = checkJpegPixels(f, "progressive.jpg")
+		err = checkJpegPixelsErr(f, "progressive.jpg")
 		assert.ErrorIs(t, err, fs.ErrImageTooLarge)
 		assert.ErrorContains(t, err, "progressive JPEG needs an estimated")
 		assert.ErrorContains(t, err, "in progressive.jpg")
@@ -256,7 +256,7 @@ func TestCheckJpegPixels(t *testing.T) {
 		fs.MaxImagePixels = max
 		previous, maxBytes := fs.MinDecodeCollectBytes, fs.MaxDecodeBytes
 		fs.MinDecodeCollectBytes, fs.MaxDecodeBytes = 1, 8<<20
-		// Automatic collections are paused, so that only the check can start one.
+		// Automatic collections are paused, so that only the decode path can start one.
 		gcPercent := debug.SetGCPercent(-1)
 		t.Cleanup(func() {
 			fs.MinDecodeCollectBytes, fs.MaxDecodeBytes = previous, maxBytes
@@ -267,7 +267,14 @@ func TestCheckJpegPixels(t *testing.T) {
 		defer f.Close()
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
-		require.NoError(t, checkJpegPixels(f, "progressive.jpg"))
+		estimate, err := checkJpegPixels(f, "progressive.jpg")
+		require.NoError(t, err)
+		assert.Positive(t, estimate)
+		runtime.ReadMemStats(&after)
+		assert.Equal(t, before.NumGC, after.NumGC)
+		_, img, err := decodeImage(f, "progressive.jpg")
+		require.NoError(t, err)
+		require.NotNil(t, img)
 		runtime.ReadMemStats(&after)
 		assert.Greater(t, after.NumGC, before.NumGC)
 	})
@@ -277,19 +284,19 @@ func TestCheckJpegPixels(t *testing.T) {
 		f, err := os.Open("testdata/example.jpg")
 		require.NoError(t, err)
 		defer f.Close()
-		require.NoError(t, checkJpegPixels(f, "example.jpg"))
+		require.NoError(t, checkJpegPixelsErr(f, "example.jpg"))
 		pos, err := f.Seek(0, io.SeekCurrent)
 		require.NoError(t, err)
 		assert.Equal(t, int64(0), pos)
 	})
 	t.Run("UnreadableHeaderIsLeftToTheDecoder", func(t *testing.T) {
 		fs.MaxImagePixels = 4
-		assert.NoError(t, checkJpegPixels(bytes.NewReader([]byte("not a jpeg at all")), "junk.jpg"))
+		assert.NoError(t, checkJpegPixelsErr(bytes.NewReader([]byte("not a jpeg at all")), "junk.jpg"))
 	})
 	t.Run("Disabled", func(t *testing.T) {
 		fs.MaxImagePixels = 0
 		data := oversizedJpegHeader(t, 20000, 20000)
-		assert.NoError(t, checkJpegPixels(bytes.NewReader(data), "crafted.jpg"))
+		assert.NoError(t, checkJpegPixelsErr(bytes.NewReader(data), "crafted.jpg"))
 	})
 }
 
@@ -311,4 +318,10 @@ func TestOpenJpeg_PixelBudget(t *testing.T) {
 		assert.ErrorIs(t, err, fs.ErrImageTooLarge)
 		assert.Nil(t, img)
 	})
+}
+
+// checkJpegPixelsErr returns the error of checkJpegPixels.
+func checkJpegPixelsErr(reader io.ReadSeeker, logName string) error {
+	_, err := checkJpegPixels(reader, logName)
+	return err
 }

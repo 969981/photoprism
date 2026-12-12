@@ -288,8 +288,8 @@ func openIdealThumbFile(fileName, hash string, area Area, size Size) (result ima
 
 	result, _, err = fs.DecodeImageFile(fileName)
 
-	// A rendition that needs more memory to decode than allowed is replaced by a smaller one.
-	if errors.Is(err, fs.ErrImageTooLarge) {
+	// A rendition that needs more memory to decode than allowed, or than is free, is replaced by a smaller one.
+	if errors.Is(err, fs.ErrImageTooLarge) || errors.Is(err, fs.ErrDecodeBusy) {
 		if smaller, name := openSmallerThumbFile(hash, fileName); smaller != nil {
 			smallerThumbLog.Do(func() {
 				log.Infof("crop: %s in %s, using smaller thumbnails where needed", err, clean.Log(filepath.Base(fileName)))
