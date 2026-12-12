@@ -3,13 +3,18 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 
 	"github.com/photoprism/photoprism/internal/entity"
+	"github.com/photoprism/photoprism/pkg/dsn"
+	"github.com/photoprism/photoprism/pkg/i18n"
 	"github.com/photoprism/photoprism/pkg/rnd"
 )
 
@@ -60,6 +65,24 @@ func TestGetErrors(t *testing.T) {
 			assert.Empty(t, found, "q=%s", q)
 		}
 	})
+}
+
+func TestGetErrors_QueryFailed(t *testing.T) {
+	app, router, conf := NewApiTest()
+	GetErrors(router)
+
+	// A database without tables makes the query fail with a driver error.
+	tempConn := &entity.DbConn{Driver: dsn.DriverSQLite3, Dsn: filepath.Join(t.TempDir(), "get-errors-failed.db")}
+	entity.SetDbProvider(tempConn)
+	t.Cleanup(func() {
+		entity.SetDbProvider(conf)
+		tempConn.Close()
+	})
+
+	r := PerformRequest(app, "GET", "/api/v1/errors?count=10")
+	assert.Equal(t, http.StatusBadRequest, r.Code)
+	assert.Equal(t, i18n.Msg(i18n.ErrBadRequest), gjson.Get(r.Body.String(), "error").String())
+	assert.NotContains(t, strings.ToLower(r.Body.String()), "table")
 }
 
 func TestDeleteErrors(t *testing.T) {
