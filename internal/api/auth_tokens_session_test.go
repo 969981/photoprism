@@ -4,11 +4,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -18,6 +19,7 @@ import (
 	"github.com/photoprism/photoprism/internal/auth/tokens"
 	"github.com/photoprism/photoprism/internal/config"
 	"github.com/photoprism/photoprism/internal/entity"
+	"github.com/photoprism/photoprism/internal/event"
 	"github.com/photoprism/photoprism/internal/form"
 	"github.com/photoprism/photoprism/internal/photoprism/get"
 	"github.com/photoprism/photoprism/internal/server/limiter"
@@ -196,12 +198,12 @@ func TestInvalidPreviewToken_SessionRequired(t *testing.T) {
 		assertPreviewAdmitted(t, previewRequest(app, previewSessionUrls(alice1.Preview)["Thumb"], "", bob.Cookie, alice1.Cookie))
 	})
 	t.Run("WarnsWithoutCookie", func(t *testing.T) {
-		prev := previewWithoutSessionWarned.Load()
-		t.Cleanup(func() { previewWithoutSessionWarned.Store(prev) })
-		previewWithoutSessionWarned.Store(0)
+		hook := capturePreviewWarnings(t)
 
 		assertPreviewRefused(t, previewRequest(app, previewSessionUrls(alice1.Preview)["Thumb"], ""))
-		assert.Greater(t, previewWithoutSessionWarned.Load(), int64(0))
+		require.Len(t, hook.AllEntries(), 1)
+		assert.Equal(t, logrus.WarnLevel, hook.LastEntry().Level)
+		assert.Contains(t, hook.LastEntry().Message, "without a session cookie")
 	})
 	t.Run("HeaderOfTheAccount", func(t *testing.T) {
 		assertPreviewAdmitted(t, previewRequest(app, previewSessionUrls(alice1.Preview)["Thumb"], alice2.AuthToken))
@@ -527,34 +529,52 @@ func TestInvalidPreviewToken_Internal(t *testing.T) {
 	assert.True(t, invalidPreviewToken(previewCtx("unknown1", ""), previewThumbResources))
 }
 
+// capturePreviewWarnings records the system log and resets the preview warning intervals for the test.
+func capturePreviewWarnings(t *testing.T) *logtest.Hook {
+	t.Helper()
+
+	logger, hook := logtest.NewNullLogger()
+	logger.SetLevel(logrus.TraceLevel)
+
+	prevLog, prevWithout, prevInvalid := event.SystemLog, previewWithoutSessionWarning, previewCookieInvalidWarning
+	event.SystemLog = logger
+	previewWithoutSessionWarning = &rate.Sometimes{Interval: time.Hour}
+	previewCookieInvalidWarning = &rate.Sometimes{Interval: time.Hour}
+
+	t.Cleanup(func() {
+		event.SystemLog, previewWithoutSessionWarning, previewCookieInvalidWarning = prevLog, prevWithout, prevInvalid
+	})
+
+	return hook
+}
+
 func TestWarnPreviewWithoutSession(t *testing.T) {
-	prev := previewWithoutSessionWarned.Load()
-	t.Cleanup(func() { previewWithoutSessionWarned.Store(prev) })
-
 	t.Run("NoCookie", func(t *testing.T) {
-		previewWithoutSessionWarned.Store(0)
+		hook := capturePreviewWarnings(t)
 		warnPreviewWithoutSession(previewUnitContext(""), "")
-		warned := previewWithoutSessionWarned.Load()
-		assert.Greater(t, warned, int64(0))
+		warnPreviewWithoutSession(previewUnitContext(""), "")
 
-		// A second request within the hour does not warn again.
-		warnPreviewWithoutSession(previewUnitContext(""), "")
-		assert.Equal(t, warned, previewWithoutSessionWarned.Load())
+		entries := hook.AllEntries()
+		require.Len(t, entries, 2)
+		assert.Equal(t, logrus.WarnLevel, entries[0].Level)
+		assert.Equal(t, logrus.DebugLevel, entries[1].Level, "repeated within the hour")
+		assert.Contains(t, entries[0].Message, "check that your proxy forwards the Cookie header")
 	})
 	t.Run("CookieDoesNotVerify", func(t *testing.T) {
-		prevInvalid := previewCookieInvalidWarned.Load()
-		t.Cleanup(func() { previewCookieInvalidWarned.Store(prevInvalid) })
-
-		previewWithoutSessionWarned.Store(0)
-		previewCookieInvalidWarned.Store(0)
+		hook := capturePreviewWarnings(t)
 		warnPreviewWithoutSession(previewUnitContext("", "forged"), "")
-		assert.Greater(t, previewCookieInvalidWarned.Load(), int64(0))
-		assert.Equal(t, int64(0), previewWithoutSessionWarned.Load(), "each warning has its own slot")
+		warnPreviewWithoutSession(previewUnitContext(""), "")
+
+		entries := hook.AllEntries()
+		require.Len(t, entries, 2)
+		assert.Equal(t, logrus.WarnLevel, entries[0].Level)
+		assert.Contains(t, entries[0].Message, "check that all replicas use the same signing key")
+		assert.Equal(t, logrus.WarnLevel, entries[1].Level, "each message has its own interval")
 	})
 	t.Run("AuthHeader", func(t *testing.T) {
-		previewWithoutSessionWarned.Store(0)
+		hook := capturePreviewWarnings(t)
 		warnPreviewWithoutSession(previewUnitContext(""), rnd.AuthToken())
-		assert.Equal(t, int64(0), previewWithoutSessionWarned.Load())
+		assert.Empty(t, hook.AllEntries())
 	})
 }
 
@@ -596,10 +616,8 @@ func TestFindSessionByToken(t *testing.T) {
 	})
 }
 
-func TestWarnOncePerHour(t *testing.T) {
-	var last atomic.Int64
-	assert.True(t, warnOncePerHour(&last))
-	assert.False(t, warnOncePerHour(&last))
-	last.Store(time.Now().Unix() - previewWithoutSessionWarnSeconds)
-	assert.True(t, warnOncePerHour(&last))
+func TestPreviewWarningIntervals(t *testing.T) {
+	assert.NotSame(t, previewWithoutSessionWarning, previewCookieInvalidWarning, "each message has its own interval")
+	assert.Equal(t, time.Hour, previewWithoutSessionWarning.Interval)
+	assert.Equal(t, time.Hour, previewCookieInvalidWarning.Interval)
 }

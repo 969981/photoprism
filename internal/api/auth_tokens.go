@@ -5,10 +5,10 @@ import (
 	"errors"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"golang.org/x/time/rate"
 
 	"github.com/photoprism/photoprism/internal/auth/acl"
 	"github.com/photoprism/photoprism/internal/auth/tokens"
@@ -33,13 +33,12 @@ const previewSessionKey = "preview_session"
 // header or session cookie is memoized.
 const previewRequestSessionKey = "preview_request_session"
 
-// previewWithoutSessionWarnSeconds is the minimum interval between warnings about preview requests that
-// arrive without a session cookie.
-const previewWithoutSessionWarnSeconds = 3600
-
-// previewWithoutSessionWarned and previewCookieInvalidWarned hold the Unix time of the last warning about
-// preview requests without a session cookie, and with session cookies that do not verify.
-var previewWithoutSessionWarned, previewCookieInvalidWarned atomic.Int64
+// previewWithoutSessionWarning and previewCookieInvalidWarning log the warnings about preview requests
+// without a session cookie, and with session cookies that do not verify, at most once an hour each.
+var (
+	previewWithoutSessionWarning = &rate.Sometimes{Interval: time.Hour}
+	previewCookieInvalidWarning  = &rate.Sometimes{Interval: time.Hour}
+)
 
 // InvalidPreviewToken checks if the request carries no token that authorizes previews of the resources.
 // A registered preview token and the coarse download token are matched by value; a signed download token
@@ -175,29 +174,19 @@ func resolvePreviewRequestSession(c *gin.Context, token string, resources acl.Re
 	return nil
 }
 
-// warnPreviewWithoutSession logs a warning at most once per hour when preview requests carry no auth header
-// and no valid session cookie, e.g. behind a proxy that removes cookies or with replicas using different keys.
+// warnPreviewWithoutSession logs a warning at most once per hour, and at debug level otherwise, when preview
+// requests carry no auth header and no valid session cookie, e.g. behind a proxy that removes cookies or with
+// replicas using different keys.
 func warnPreviewWithoutSession(c *gin.Context, authToken string) {
 	if authToken != "" {
 		return
 	}
 
 	if _, err := c.Request.Cookie(SessionCookie); err == nil {
-		if warnOncePerHour(&previewCookieInvalidWarned) {
-			event.SystemWarn([]string{"api", "preview", "session cookies do not verify, check that all replicas use the same signing key"})
-		}
-	} else if warnOncePerHour(&previewWithoutSessionWarned) {
-		event.SystemWarn([]string{"api", "preview", "requests arrive without a session cookie, check that your proxy forwards the Cookie header"})
+		event.SystemWarnSometimes(previewCookieInvalidWarning, []string{"api", "preview", "session cookies do not verify, check that all replicas use the same signing key"})
+	} else {
+		event.SystemWarnSometimes(previewWithoutSessionWarning, []string{"api", "preview", "requests arrive without a session cookie, check that your proxy forwards the Cookie header"})
 	}
-}
-
-// warnOncePerHour reports whether a warning whose last Unix time is stored in last may be logged now,
-// and records the time if so.
-func warnOncePerHour(last *atomic.Int64) bool {
-	now := time.Now().Unix()
-	prev := last.Load()
-
-	return now-prev >= previewWithoutSessionWarnSeconds && last.CompareAndSwap(prev, now)
 }
 
 // previewTokens returns the cleaned preview token of the request, either as one to verify as a signed
