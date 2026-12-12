@@ -1,6 +1,7 @@
 package crop
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	"image/draw"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/photoprism/photoprism/internal/thumb"
 	"github.com/photoprism/photoprism/pkg/clean"
@@ -25,6 +27,9 @@ var thumbFileNames = []string{
 	"%s_7680x4320_fit.jpg",
 	"%s_15360x8640_fit.jpg",
 }
+
+// smallerThumbLog reports once per process that crops fall back to smaller renditions.
+var smallerThumbLog sync.Once
 
 // Suitable thumb file sizes, in the same order as thumbFileNames.
 var thumbFileSizes = []thumb.Size{
@@ -83,7 +88,7 @@ func CachedSizeExists(size thumb.Size, hash, thumbPath string) bool {
 		}
 
 		filePath := path.Join(thumbPath, hash[0:1], hash[1:2], hash[2:3])
-		name, err := fs.Resolve(filepath.Join(filePath, fmt.Sprintf(thumbFileNames[i], hash)))
+		name, err := thumbRenditionName(filePath, hash, i)
 
 		return err == nil && fs.FileExistsNotEmpty(name)
 	}
@@ -242,7 +247,7 @@ func findIdealThumbFileName(hash string, width int, filePath string) (fileName s
 
 	for i, s := range thumbFileSizes {
 		// Resolve symlinks.
-		name, err := fs.Resolve(filepath.Join(filePath, fmt.Sprintf(thumbFileNames[i], hash)))
+		name, err := thumbRenditionName(filePath, hash, i)
 
 		if err != nil || !fs.FileExists(name) {
 			continue
@@ -283,7 +288,46 @@ func openIdealThumbFile(fileName, hash string, area Area, size Size) (result ima
 
 	result, _, err = fs.DecodeImageFile(fileName)
 
+	// A rendition that needs more memory to decode than allowed is replaced by a smaller one.
+	if errors.Is(err, fs.ErrImageTooLarge) {
+		if smaller, name := openSmallerThumbFile(hash, fileName); smaller != nil {
+			smallerThumbLog.Do(func() {
+				log.Infof("crop: %s in %s, using smaller thumbnails where needed", err, clean.Log(filepath.Base(fileName)))
+			})
+
+			return smaller, name, nil
+		}
+	}
+
 	return result, fileName, err
+}
+
+// thumbRenditionName returns the resolved name of the usable rendition i of a thumbnail in filePath.
+func thumbRenditionName(filePath, hash string, i int) (string, error) {
+	return fs.Resolve(filepath.Join(filePath, fmt.Sprintf(thumbFileNames[i], hash)))
+}
+
+// openSmallerThumbFile decodes the widest cached rendition narrower than fileName that fits the decode
+// budget, and returns it with its name, or nil when there is none.
+func openSmallerThumbFile(hash, fileName string) (image.Image, string) {
+	below := false
+
+	for i := len(thumbFileNames) - 1; i >= 0; i-- {
+		name, err := thumbRenditionName(filepath.Dir(fileName), hash, i)
+
+		if err != nil || !fs.FileExists(name) {
+			continue
+		} else if !below {
+			below = name == fileName
+			continue
+		}
+
+		if img, _, decodeErr := fs.DecodeImageFile(name); decodeErr == nil {
+			return img, name
+		}
+	}
+
+	return nil, ""
 }
 
 // imageCrop returns a copy of the requested crop rectangle.
