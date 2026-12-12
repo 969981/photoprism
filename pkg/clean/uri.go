@@ -164,7 +164,10 @@ func UriRedactedText(s string) string {
 			uri, quoted = uri[:len(uri)-1], quoted+"'"
 		}
 
-		if redacted := UriRedacted(uri); redacted != "" {
+		// Without a query or an at sign there is nothing to redact, so the URI keeps the spelling of the text.
+		if !strings.ContainsAny(uri, "?@") {
+			return uri + quoted
+		} else if redacted := UriRedacted(uri); redacted != "" {
 			return redacted + quoted
 		} else if i := strings.IndexByte(uri, '?'); i > 0 {
 			return UriCredentials(uri[:i]) + "?" + UriRedactedValue + quoted
