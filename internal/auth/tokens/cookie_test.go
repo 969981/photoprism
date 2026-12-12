@@ -53,7 +53,11 @@ func TestVerifySessionCookie(t *testing.T) {
 		assert.False(t, ok, "session ID changed")
 		_, ok = VerifySessionCookie(sid + "." + strconv.FormatInt(expires+1, 10) + value[len(sid)+1+len(strconv.FormatInt(expires, 10)):])
 		assert.False(t, ok, "expiry changed")
-		_, ok = VerifySessionCookie(value[:len(value)-1] + "0")
+		last := "0"
+		if strings.HasSuffix(value, last) {
+			last = "1"
+		}
+		_, ok = VerifySessionCookie(value[:len(value)-1] + last)
 		assert.False(t, ok, "mac changed")
 		_, ok = VerifySessionCookie(sid)
 		assert.False(t, ok, "unsigned session ID")
