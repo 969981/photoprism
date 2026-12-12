@@ -419,23 +419,23 @@ func TestJpegHeader_DecodeBytes(t *testing.T) {
 			require.NoError(t, decodeErr, name)
 			// The planes account for all but the decoder state, which the overhead covers.
 			assert.LessOrEqual(t, allocated, estimate, name)
-			assert.InDelta(t, allocated, estimate-jpegDecodeOverhead, float64(allocated)/50+64*1024, name)
+			assert.InDelta(t, allocated, estimate-decodeOverhead, float64(allocated)/50+64*1024, name)
 		}
 	})
 	t.Run("Progressive", func(t *testing.T) {
 		baseline := readJpegHeaderOf(t, jpegFrameStream(0xC0, 12240, 12240, 0x11, 0x11, 0x11))
 		progressive := readJpegHeaderOf(t, jpegFrameStream(0xC2, 12240, 12240, 0x11, 0x11, 0x11))
-		assert.Equal(t, int64(12240*12240*3+jpegDecodeOverhead), baseline.DecodeBytes())
+		assert.Equal(t, int64(12240*12240*3+decodeOverhead), baseline.DecodeBytes())
 		assert.Equal(t, baseline.DecodeBytes()+3*1530*1530*jpegBlockBytes, progressive.DecodeBytes())
 	})
 	t.Run("Subsampled", func(t *testing.T) {
 		h := readJpegHeaderOf(t, jpegFrameStream(0xC0, 12240, 12240, 0x22, 0x11, 0x11))
-		assert.Equal(t, int64(12240*12240+2*6120*6120+jpegDecodeOverhead), h.DecodeBytes())
+		assert.Equal(t, int64(12240*12240+2*6120*6120+decodeOverhead), h.DecodeBytes())
 	})
 	t.Run("Padded", func(t *testing.T) {
 		// Planes are allocated in whole blocks.
 		h := readJpegHeaderOf(t, jpegFrameStream(0xC0, 1001, 753, 0x11))
-		assert.Equal(t, int64(1008*760+jpegDecodeOverhead), h.DecodeBytes())
+		assert.Equal(t, int64(1008*760+decodeOverhead), h.DecodeBytes())
 	})
 	t.Run("NotDecoded", func(t *testing.T) {
 		assert.Zero(t, readJpegHeaderOf(t, jpegFrameStream(0xC9, 12240, 12240, 0x11, 0x11, 0x11)).DecodeBytes())
@@ -518,7 +518,7 @@ func TestJpegWorstCaseBytes(t *testing.T) {
 			assert.GreaterOrEqual(t, jpegWorstCaseBytes(image.Config{Width: size[0], Height: size[1], ColorModel: tc.model}), frame.DecodeBytes())
 		}
 	}
-	assert.Equal(t, int64(32*32*19+jpegDecodeOverhead), jpegWorstCaseBytes(image.Config{Width: -1}))
+	assert.Equal(t, int64(32*32*19+decodeOverhead), jpegWorstCaseBytes(image.Config{Width: -1}))
 }
 
 // TestCheckJpegDecode verifies that a JPEG is refused when its decode is estimated to exceed the budget.

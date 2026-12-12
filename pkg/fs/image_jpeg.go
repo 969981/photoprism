@@ -16,8 +16,8 @@ import (
 const (
 	// jpegBlockBytes is the size of one 8x8 block of 32-bit coefficients in Go's image/jpeg decoder.
 	jpegBlockBytes = 64 * 4
-	// jpegDecodeOverhead covers the decoder state, tables and read buffers of a single decode.
-	jpegDecodeOverhead = MB
+	// decodeOverhead covers the decoder state, tables and read buffers of a single decode.
+	decodeOverhead = MB
 )
 
 // MaxJpegScans is the largest number of scans accepted in a JPEG image. Set to 0 to disable the check.
@@ -243,7 +243,7 @@ func (h jpegHeader) DecodeBytes() int64 {
 		}
 	}
 
-	return total + jpegDecodeOverhead
+	return total + decodeOverhead
 }
 
 // jpegChromaBytes returns the size of one chroma plane, which is full size unless both chroma components
@@ -270,11 +270,11 @@ func jpegWorstCaseBytes(cfg image.Config) int64 {
 
 	switch cfg.ColorModel {
 	case color.GrayModel:
-		return pixels*5 + jpegDecodeOverhead
+		return pixels*5 + decodeOverhead
 	case color.CMYKModel:
-		return pixels*24 + jpegDecodeOverhead
+		return pixels*24 + decodeOverhead
 	default:
-		return pixels*19 + jpegDecodeOverhead
+		return pixels*19 + decodeOverhead
 	}
 }
 

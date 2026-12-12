@@ -107,18 +107,15 @@ func decodeImage(reader *io.SectionReader) (image.Image, string, error) {
 		return nil, name, err
 	}
 
-	// A JPEG is also checked against the memory its encoding needs to decode.
-	if format == imageFormatJPEG {
-		estimate, checkErr := CheckJpegDecode(reader, cfg)
+	// The memory the decoder is estimated to need is checked as well, and a large decode
+	// collects garbage first.
+	estimate, err := checkDecodeMemory(reader, format, cfg)
 
-		if checkErr != nil {
-			return nil, name, checkErr
-		} else if _, err = reader.Seek(0, io.SeekStart); err != nil {
-			return nil, name, err
-		}
-
-		PrepareDecode(estimate)
+	if err != nil {
+		return nil, name, err
 	}
+
+	PrepareDecode(estimate)
 
 	switch format {
 	case imageFormatJPEG:
@@ -142,6 +139,23 @@ func decodeImage(reader *io.SectionReader) (image.Image, string, error) {
 	default:
 		return nil, "", errUnsupportedImageFormat
 	}
+}
+
+// checkDecodeMemory returns the memory a decode is estimated to allocate in total, or an error when its
+// estimate exceeds MaxDecodeBytes or a JPEG has too many scans, leaving the reader at the start.
+func checkDecodeMemory(reader *io.SectionReader, format imageFormat, cfg image.Config) (int64, error) {
+	if format != imageFormatJPEG {
+		estimate, allocated, desc := imageDecodeBytes(reader, format, cfg)
+		return allocated, ExceedsDecodeBudget(estimate, desc)
+	}
+
+	estimate, err := CheckJpegDecode(reader, cfg)
+
+	if _, seekErr := reader.Seek(0, io.SeekStart); err == nil {
+		err = seekErr
+	}
+
+	return estimate, err
 }
 
 // decodeImageConfig decodes only the image config from a bounded reader.
@@ -253,19 +267,28 @@ func isTIFFHeader(header []byte) bool {
 	return len(header) >= 8 && (bytes.Equal(header[:4], []byte{0x49, 0x49, 0x2a, 0x00}) || bytes.Equal(header[:4], []byte{0x4d, 0x4d, 0x00, 0x2a}))
 }
 
+// tiffByteOrder returns the byte order of a classic TIFF header, and false if it is not one.
+func tiffByteOrder(header []byte) (binary.ByteOrder, bool) {
+	switch {
+	case len(header) < 4:
+		return nil, false
+	case bytes.Equal(header[:4], []byte{0x49, 0x49, 0x2a, 0x00}):
+		return binary.LittleEndian, true
+	case bytes.Equal(header[:4], []byte{0x4d, 0x4d, 0x00, 0x2a}):
+		return binary.BigEndian, true
+	default:
+		return nil, false
+	}
+}
+
 // validateTIFFOffset checks the initial TIFF IFD offset against the bounded reader size.
 func validateTIFFOffset(header []byte, size int64) error {
 	if len(header) < 8 {
 		return io.ErrUnexpectedEOF
 	}
 
-	var order binary.ByteOrder
-	switch {
-	case bytes.Equal(header[:4], []byte{0x49, 0x49, 0x2a, 0x00}):
-		order = binary.LittleEndian
-	case bytes.Equal(header[:4], []byte{0x4d, 0x4d, 0x00, 0x2a}):
-		order = binary.BigEndian
-	default:
+	order, ok := tiffByteOrder(header)
+	if !ok {
 		return fmt.Errorf("invalid TIFF header")
 	}
 
