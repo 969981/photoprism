@@ -1,6 +1,6 @@
 PhotoPrism — Backend CODEMAP
 
-**Last Updated:** December 10, 2026
+**Last Updated:** December 12, 2026
 
 Purpose
 - Give agents and contributors a fast, reliable map of where things live and how they fit together, so you can add features, fix bugs, and write tests without spelunking.
@@ -208,6 +208,7 @@ Security & Hot Spots (Where to Look)
   - Core: `internal/ffmpeg/transcode_cmd.go`, `internal/ffmpeg/remux.go`, `internal/ffmpeg/v360.go`, `internal/ffmpeg/probe.go` (display orientation and crop for the VA-API and Quick Sync GPU paths).
   - Encoders (string builders only): `internal/ffmpeg/{apple,intel,nvidia,vaapi,vulkan,v4l}/avc.go`.
   - Tests guard HW runs with `PHOTOPRISM_FFMPEG_TEST_ENCODER`; otherwise assert command strings and negative paths.
+- Bounded image decodes: `pkg/fs/image_decode.go` (`DecodeImageFile`/`DecodeImageData`); header-first pixel and memory checks in `image_limits.go`, `image_jpeg.go`, `image_estimate.go`; shared decode budget in `image_admission.go`; tests: `go test ./pkg/fs -run 'Decode|Estimate|Jpeg' -count=1`.
 - libvips thumbnails:
   - Pipeline: `internal/thumb/vips.go` (`Vips` render entry, export params); init `internal/thumb/vips_init.go` (`VipsInit`); rotation `internal/thumb/vips_rotate.go` (`VipsRotate`); format conversion `internal/thumb/vips_convert.go` (`vipsConvert`, HEIC/AVIF via libheif).
   - Sizes & names: `internal/thumb/create.go` (`CacheName` read-only cache path, `FileName` creates the folder), `internal/thumb/sizes.go` (`MaxSize`, `MaxRenderSize`, `InvalidSize`), `internal/thumb/size.go` (`Uncached`, `ExceedsLimit`, `Clamp`, `Limit`), `internal/thumb/fit.go` (`FitSizes`, `FitBounds`), `internal/thumb/names.go`, `internal/thumb/filter.go`, `internal/thumb/cover.go` (`CoverSize`, `CoverFromFile`: the 3:1 WebP `cover` size); face/marker crop helpers live in `internal/thumb/crop` (e.g., `ParseThumb`, `IsCroppedThumb`).

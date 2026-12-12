@@ -1,6 +1,6 @@
 ## PhotoPrism — Thumbnails Package
 
-**Last Updated:** December 9, 2026
+**Last Updated:** December 12, 2026
 
 ### Overview
 
@@ -43,7 +43,8 @@
 - `vips_icc.go` — EXIF InteroperabilityIndex handling and ICC embedding.
 - `icc.go` — lists bundled ICC filenames (`IccProfiles`) and `GetIccProfile` helper.
 - `open_input.go` — lazy oriented model-input sources, bounded region resampling, and source cleanup.
-- `open.go`, `open_jpeg.go` — bounded file decode helpers for non-libvips paths, including explicit JPEG color handling and TIFF-safe dispatch via `pkg/fs`.
+- `open.go`, `open_jpeg.go` — bounded file decode helpers for non-libvips paths, including explicit JPEG color handling and TIFF-safe dispatch via `pkg/fs`; the JPEG color path is admitted to the shared decode budget through `fs.BeginDecode`.
+- `vips_limits.go` — `vipsCheckPixels` and `checkJpegPixels`: pixel budget, JPEG scan count, and decode memory estimate, checked before pixels are read.
 - `resample.go`, `sizes.go`, `size.go` — resample options, the predefined size catalog (`MaxSize`, `MaxRenderSize`, `InvalidSize`), and the per-size helpers (`Uncached`, `ExceedsLimit`, `Clamp`, `Limit`).
 - `cover.go` — the 3:1 `cover` size (`CoverSize`, `CoverSource`, `CoverFromFile`).
 - `focus.go` — focal points for fill crops (`Focus`, `FocusUpperThird`, `Focus.Origin`).
@@ -91,6 +92,7 @@
 
 - Cached thumbnails are written as JPEG or PNG, and `cover` as WebP (libvips only; `Save` refuses WebP), and may be reopened through bounded helper paths for crop, preview, and AI follow-up work.
 - TIFF is intentionally excluded from generic Go decoder registration in this package and related callers so future code paths cannot reach the unsafe generic TIFF dispatch by accident.
+- `Jpeg` and `Png` convert through `vipsConvert` and return the `image.Config` of the exported file, read from its header; callers that need pixels open the file.
 - Already-decoded `image.Image` values are resized, cropped, rotated, and saved through stdlib plus `golang.org/x/image/draw` helpers rather than through a third-party imaging library.
 - `Save` writes JPEG/PNG data through `fs.OpenStageFile` and renames the completed sibling into place. Creation permissions follow `fs.ModeFile` filtered by the process umask; the writer closes and cleans up its own temporary file on failure.
 - HEIC/HEIF and AVIF originals are converted through `vipsConvert`, which uses libvips (via libheif) to load and export the image. Because libheif always applies ISOBMFF `irot`/`imir` container transforms during decode and the HEIF spec treats EXIF orientation as informational only (see `strukturag/libheif#227`), `vipsConvert` skips explicit EXIF-based rotation entirely for images loaded through `heifload`. Older Apple HEIC files without `irot` (e.g. iPhone 7) that carry EXIF orientation are non-conformant per the spec and are not auto-rotated by this path.

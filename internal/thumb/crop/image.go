@@ -179,10 +179,10 @@ func cropFromThumb(thumbName string, area Area, size Size, cache, reuse bool) (i
 	return img, cropName, srcWidth, nil
 }
 
-// ImageFromIdealThumb decodes the smallest cached thumbnail that can still supply the
-// requested crop size for an area, falling back to the given thumbnail when there is
-// none. Callers that need the whole image rather than the crop use this, so that a face
-// warped onto a template is not upscaled from a rendition it outgrew.
+// ImageFromIdealThumb decodes the smallest cached thumbnail that can still supply the requested crop
+// size for an area, falling back to the given thumbnail when there is none, or to a smaller one when
+// the decode budget refuses it. Callers that need the whole image rather than the crop use this, so
+// that a face warped onto a template is not upscaled from a rendition it outgrew.
 func ImageFromIdealThumb(thumbName string, area Area, size Size) (img image.Image, err error) {
 	img, _, err = openIdealThumbFile(thumbName, thumbHash(thumbName), area, size)
 

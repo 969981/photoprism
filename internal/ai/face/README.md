@@ -1,6 +1,6 @@
 ## Face Detection & Embedding Guidelines
 
-**Last Updated:** December 7, 2026
+**Last Updated:** December 12, 2026
 
 ### Overview
 
@@ -91,7 +91,7 @@ Models marked `ArcFace-5` need landmark-aligned input. `align.go` fits a similar
 
 `similarityTransform` returns the RMS fit error beside the transform and `AlignedCrop` logs it for every attempt, with the face's detection size, at **trace** level: only the failures carry it otherwise, which describes the tail above `maxAlignResidual` and says nothing about where a fit starts degrading. It is one line per face and the standard loggers write to the console, so it stays below the levels an operator reads.
 
-The transform reads the smallest cached rendition that can still fill the template (`crop.ImageFromIdealThumb`), which is usually larger than the 720 px thumbnail the detector measured the face in. Warping from the detection thumbnail would upscale a small face onto the template and blur exactly the detail the model relies on. An embedding is therefore not a pure function of the original and the model: it also depends on which renditions the thumbnail ladder holds, so raising `--thumb-size` after indexing changes the vectors that a later re-index produces.
+The transform reads the smallest cached rendition that can still fill the template (`crop.ImageFromIdealThumb`), which is usually larger than the 720 px thumbnail the detector measured the face in. Warping from the detection thumbnail would upscale a small face onto the template and blur exactly the detail the model relies on. An embedding is therefore not a pure function of the original and the model: it also depends on which renditions the thumbnail ladder holds, so raising `--thumb-size` after indexing changes the vectors that a later re-index produces. A rendition whose decode is refused for its estimated memory, or is not admitted in time, is replaced by the widest smaller cached rendition that decodes, so on a host with little memory a crop can be upscaled from a narrower source; the source width recorded with the embedding shows it.
 
 **Indexing renders the rendition its crops need, so the cache does not silently decide their quality.** The selection above stats cached files and never renders, which left an ordinary index embedding from whatever `THUMB_SIZE` happened to pre-generate while a migration of the same library did not. Between detection and embedding - the smallest face found is what decides the width - `cacheFaceCropSource` (`internal/photoprism/faces_crop.go`) renders the one rendition the file's faces need, if the cache holds none wide enough. `THUMB_SIZE_FACE` is its ceiling, 4096 by default and `0` to restore the old behavior; it is deliberately not `THUMB_UNCACHED`, which renders for a viewer request and therefore covers whichever files somebody opened, and not `THUMB_SIZE_UNCACHED`, which prices a results page rendering hundreds of thumbnails at once against one rendition per indexed file. `FACE_SIZE_RETRY` derives its floor from the wider of `THUMB_SIZE` and `THUMB_SIZE_FACE` for the same reason.
 
