@@ -39,7 +39,8 @@ type jpegHeader struct {
 	Height     int
 	Components []jpegComponent
 	Scans      int
-	AdobeRGB   bool // An Adobe APP14 segment marks the color transform as unknown, which Go decodes as RGB.
+	AdobeRGB   bool // The last Adobe APP14 segment marks the color transform as unknown.
+	JFIF       bool // The last APP0 segment is a JFIF header, which makes Go decode three components as YCbCr.
 }
 
 // readJpegHeader reads the markers of the first image in a JPEG stream without decoding its scans, and
@@ -105,12 +106,22 @@ func readJpegHeader(reader io.Reader, untilFrame bool) (h jpegHeader, err error)
 			} else if err = h.parseFrame(marker, payload); untilFrame {
 				return h, err
 			}
+		case marker == 0xE0 && n >= 5:
+			// Like the decoder, every APP0 segment decides whether the stream is JFIF.
+			var app [5]byte
+			if _, err = io.ReadFull(r, app[:]); err != nil {
+				return h, err
+			} else if _, err = r.Discard(n - 5); err != nil {
+				return h, err
+			}
+
+			h.JFIF = bytes.Equal(app[:], []byte("JFIF\x00"))
 		case marker == 0xEE && n >= 12:
 			var app [12]byte
 			if _, err = io.ReadFull(r, app[:]); err != nil {
 				return h, err
-			} else if bytes.Equal(app[:5], []byte("Adobe")) && app[11] == 0 {
-				h.AdobeRGB = true
+			} else if bytes.Equal(app[:5], []byte("Adobe")) {
+				h.AdobeRGB = app[11] == 0
 			}
 
 			if _, err = r.Discard(n - 12); err != nil {
@@ -232,7 +243,7 @@ func (h jpegHeader) DecodeBytes() int64 {
 		// Four components add a black plane and a CMYK image, and RGB adds an RGBA image.
 		if count == 4 {
 			total += 8*factors[3][0]*mxx*8*factors[3][1]*myy + 4*width*height
-		} else if h.AdobeRGB || (h.Components[0].ID == 'R' && h.Components[1].ID == 'G' && h.Components[2].ID == 'B') {
+		} else if !h.JFIF && (h.AdobeRGB || (h.Components[0].ID == 'R' && h.Components[1].ID == 'G' && h.Components[2].ID == 'B')) {
 			total += 4 * width * height
 		}
 	}
@@ -263,25 +274,11 @@ func jpegChromaBytes(factors [][2]int64, planeW, planeH, maxH, maxV int64) int64
 	}
 }
 
-// jpegWorstCaseBytes estimates the decode memory of a JPEG whose frame header could not be read from the
-// geometry the decoder reported, assuming a progressive frame without subsampling.
-func jpegWorstCaseBytes(cfg image.Config) int64 {
-	pixels := int64(max(cfg.Width, 0)+32) * int64(max(cfg.Height, 0)+32)
-
-	switch cfg.ColorModel {
-	case color.GrayModel:
-		return pixels*5 + decodeOverhead
-	case color.CMYKModel:
-		return pixels*24 + decodeOverhead
-	default:
-		return pixels*19 + decodeOverhead
-	}
-}
-
 // CheckJpegDecode reads the markers of a JPEG stream and returns ErrImageTooComplex when its first image
 // has more than MaxJpegScans scans, or ErrImageTooLarge when the estimated decode memory it also returns
-// exceeds MaxDecodeBytes. cfg is the geometry the decoder reported, used when the frame cannot be read.
-func CheckJpegDecode(reader io.Reader, cfg image.Config) (int64, error) {
+// exceeds MaxDecodeBytes. Without a frame header to estimate from, it returns 0 and leaves the stream
+// to the decoder.
+func CheckJpegDecode(reader io.Reader) (int64, error) {
 	if reader == nil || MaxJpegScans <= 0 && MaxDecodeBytes <= 0 {
 		return 0, nil
 	}
@@ -290,16 +287,8 @@ func CheckJpegDecode(reader io.Reader, cfg image.Config) (int64, error) {
 
 	if MaxJpegScans > 0 && h.Scans > MaxJpegScans {
 		return 0, ErrImageTooComplex
-	}
-
-	if h.Marker == 0 {
-		if cfg.Width <= 0 || cfg.Height <= 0 {
-			return 0, nil
-		}
-
-		estimate := jpegWorstCaseBytes(cfg)
-
-		return estimate, ExceedsDecodeBudget(estimate, fmt.Sprintf("%dx%d JPEG", cfg.Width, cfg.Height))
+	} else if h.Marker == 0 {
+		return 0, nil
 	}
 
 	encoding := "baseline"

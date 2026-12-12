@@ -62,7 +62,7 @@ func checkJpegPixels(reader io.ReadSeeker, logName string) (int64, error) {
 		return 0, fmt.Errorf("%w in %s", err, logName)
 	}
 
-	estimate, checkErr := fs.CheckJpegDecode(reader, cfg)
+	estimate, checkErr := fs.CheckJpegDecode(reader)
 
 	if _, err := reader.Seek(0, io.SeekStart); err != nil {
 		return 0, err

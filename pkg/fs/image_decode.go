@@ -156,7 +156,7 @@ func checkDecodeMemory(reader *io.SectionReader, format imageFormat, cfg image.C
 		return estimate, allocated, ExceedsDecodeBudget(estimate, desc)
 	}
 
-	estimate, err = CheckJpegDecode(reader, cfg)
+	estimate, err = CheckJpegDecode(reader)
 
 	if _, seekErr := reader.Seek(0, io.SeekStart); err == nil {
 		err = seekErr

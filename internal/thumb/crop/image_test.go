@@ -451,12 +451,10 @@ func TestCachedSizeExists(t *testing.T) {
 func decodeEstimate(t *testing.T, fileName string) int64 {
 	t.Helper()
 
-	cfg, _, err := fs.DecodeImageConfigFile(fileName)
-	require.NoError(t, err)
 	f, err := os.Open(fileName) //nolint:gosec // G304: test fixture path
 	require.NoError(t, err)
 	defer f.Close()
-	estimate, err := fs.CheckJpegDecode(f, cfg)
+	estimate, err := fs.CheckJpegDecode(f)
 	require.NoError(t, err)
 
 	return estimate

@@ -18,9 +18,6 @@ const (
 	tiffChunkBytes = 10 * MB
 	// tiffReaderBytes covers the decompressor x/image/tiff creates for each compressed block.
 	tiffReaderBytes = 48 * KB
-	// headerChunkLimit is the most chunks read before the image data of a PNG or WebP stream; beyond it,
-	// the estimate assumes the most expensive variant.
-	headerChunkLimit = 1024
 	// webpLosslessBytes is the most memory per pixel a lossless WebP decode allocates, including a
 	// color indexing transform that bundles pixels and the subsampled transform and entropy images.
 	webpLosslessBytes = 7
@@ -40,9 +37,9 @@ func imageDecodeBytes(reader sizedReaderAt, format imageFormat, cfg image.Config
 	geometry := fmt.Sprintf("%dx%d", cfg.Width, cfg.Height)
 
 	// No estimate below exceeds 256 bytes per pixel, and the TIFF block count is bounded, so larger
-	// geometries saturate.
+	// geometries are charged one byte per pixel, which every decoder needs at least.
 	if pixels > math.MaxInt64/256 {
-		return math.MaxInt64, math.MaxInt64, geometry
+		return pixels, pixels, geometry
 	}
 
 	switch format {
@@ -88,12 +85,12 @@ func colorModelBytes(model color.Model) int64 {
 
 // pngDecodeBytes estimates the output image of Go's image/png decoder from the IHDR chunk and the
 // presence of a tRNS chunk, doubled for interlaced images, which are decoded pass by pass.
-func pngDecodeBytes(reader io.ReaderAt, cfg image.Config) int64 {
+func pngDecodeBytes(reader sizedReaderAt, cfg image.Config) int64 {
 	width, height := int64(max(cfg.Width, 0)), int64(max(cfg.Height, 0))
 
 	var ihdr [13]byte
 	if _, err := reader.ReadAt(ihdr[:], 16); err != nil {
-		return width * height * 16
+		return 0
 	}
 
 	depth, colorType, interlaced := int64(ihdr[8]), ihdr[9], ihdr[12] != 0
@@ -141,15 +138,15 @@ func pngDecodeBytes(reader io.ReaderAt, cfg image.Config) int64 {
 	return total
 }
 
-// pngHasTransparency reports whether a tRNS chunk precedes the image data of a PNG stream, or whether
-// more than headerChunkLimit chunks do.
-func pngHasTransparency(reader io.ReaderAt) bool {
+// pngHasTransparency reports whether a tRNS chunk precedes the image data of a PNG stream, reading only
+// the chunk headers in order, as the decoder does.
+func pngHasTransparency(reader sizedReaderAt) bool {
+	r := bufio.NewReader(io.NewSectionReader(reader, 8, max(reader.Size()-8, 0)))
+
 	var chunk [8]byte
 
-	for offset, n := int64(8), 0; ; n++ {
-		if n > headerChunkLimit {
-			return true
-		} else if _, err := reader.ReadAt(chunk[:], offset); err != nil {
+	for {
+		if _, err := io.ReadFull(r, chunk[:]); err != nil {
 			return false
 		}
 
@@ -160,7 +157,9 @@ func pngHasTransparency(reader io.ReaderAt) bool {
 			return false
 		}
 
-		offset += 12 + int64(binary.BigEndian.Uint32(chunk[:4]))
+		if _, err := r.Discard(int(binary.BigEndian.Uint32(chunk[:4])) + 4); err != nil {
+			return false
+		}
 	}
 }
 
@@ -171,49 +170,57 @@ type tiffLayout struct {
 	BitsPerPixel            int64
 	Compression             uint32
 	order                   binary.ByteOrder
-	offsets, counts         []byte // IFD entries of the block offsets and byte counts.
+	offsets, counts         []byte // IFD entries of the block offsets and byte counts the decoder reads.
 }
 
 // tiffDecodeBytes estimates what x/image/tiff needs: the output image, a decompressor per block, and
 // a buffer that grows to about four times the largest decompressed block, or six times for PackBits.
-// It also returns the total allocated, which differs for PackBits, as it uses a new buffer per block.
+// Buffers and decompressors dropped between blocks count up to the size of the output, where the
+// garbage collector reclaims them, and in full in the total allocated, which it also returns.
 func tiffDecodeBytes(reader sizedReaderAt, cfg image.Config) (estimate, allocated int64) {
 	width, height := int64(max(cfg.Width, 0)), int64(max(cfg.Height, 0))
 	output := width * height * colorModelBytes(cfg.ColorModel)
 
 	layout, err := readTiffLayout(reader, width, height)
 
+	// Without a layout to estimate from, the file is left to the decoder.
 	if err != nil {
-		// The decoder bounds each block at 8 bytes per pixel.
-		return output + 4*width*height*8, output + 4*width*height*8
+		return 0, 0
 	}
 
 	// The decoder keeps the offset and byte count of every block as a uint.
 	output += layout.Blocks * 16
 	block := (layout.BlockWidth*layout.BitsPerPixel + 7) / 8 * layout.BlockHeight
 
-	// Uncompressed blocks are read into a new buffer each time, in chunks above tiffChunkBytes.
+	// Uncompressed blocks are read into a new buffer each time, in chunks above tiffChunkBytes. For a
+	// compression it does not support, the decoder allocates the output before it reports the error.
 	switch layout.Compression {
+	case 3, 4, 5, 8, 32946, 32773:
 	case 0, 1:
+		chunked := int64(0)
+
 		if block >= tiffChunkBytes {
-			return output + layout.Blocks*block + 3*block, output + layout.Blocks*block + 3*block
+			chunked = 3 * block
 		}
 
-		return output + layout.Blocks*block, output + layout.Blocks*block
+		dropped := (layout.Blocks - 1) * block
+
+		return output + block + min(dropped, output) + chunked, output + block + dropped + chunked
+	default:
+		return output, output
 	}
 
 	growth, discarded, dropped := int64(4), int64(0), int64(0)
 
 	if layout.Compression == 32773 {
-		// PackBits allocates a new buffer for every block. The garbage collector reclaims dropped buffers
-		// once they reach about the live heap, so they are charged up to about the size of the output.
+		// PackBits allocates a new buffer for every block.
 		growth, dropped = 6, 6*(layout.Blocks-1)
 		discarded = min(dropped, output/max(block, 1)+1)
 	}
 
 	readers := layout.Blocks * tiffReaderBytes
 	charge := func(b int64) (int64, int64) {
-		return output + (growth+discarded)*b + readers, output + (growth+dropped)*b + readers
+		return output + (growth+discarded)*b + min(readers, output+tiffReaderBytes), output + (growth+dropped)*b + readers
 	}
 
 	// A deflate, LZW or PackBits block decompresses to as many bytes as its stream holds, up to the
@@ -227,7 +234,7 @@ func tiffDecodeBytes(reader sizedReaderAt, cfg image.Config) (estimate, allocate
 		} else if declared, _ := charge(block); declared > MaxDecodeBytes {
 			return charge(block)
 		} else if measured, measureErr := tiffMeasureBlocks(reader, layout, limit); measureErr != nil {
-			return charge(limit)
+			return charge(block)
 		} else {
 			block = max(block, measured)
 		}
@@ -338,6 +345,7 @@ func readTiffLayout(reader sizedReaderAt, width, height int64) (layout tiffLayou
 	}
 
 	samples, bits, rowsPerStrip, tileWidth, tileHeight := int64(1), int64(1), int64(0), int64(0), int64(0)
+	var stripOffsets, stripCounts, tileOffsets, tileCounts []byte
 
 	for e := 0; e+12 <= len(entries); e += 12 {
 		entry := entries[e : e+12]
@@ -353,12 +361,16 @@ func readTiffLayout(reader sizedReaderAt, width, height int64) (layout tiffLayou
 			bits, samples = min(int64(value), 16), min(int64(order.Uint32(entry[4:8])), 4)
 		case 259:
 			layout.Compression = value
-		case 273, 324:
-			layout.offsets = entry
+		case 273:
+			stripOffsets = entry
+		case 324:
+			tileOffsets = entry
 		case 278:
 			rowsPerStrip = int64(value)
-		case 279, 325:
-			layout.counts = entry
+		case 279:
+			stripCounts = entry
+		case 325:
+			tileCounts = entry
 		case 322:
 			tileWidth = int64(value)
 		case 323:
@@ -369,12 +381,18 @@ func readTiffLayout(reader sizedReaderAt, width, height int64) (layout tiffLayou
 	layout.BitsPerPixel = max(samples, 1) * max(bits, 1)
 	layout.BlockWidth, layout.BlockHeight = width, height
 
-	// The decoder refuses tiles more than 16 pixels wider or higher than the image once they exceed 1024.
+	// The decoder reads tile arrays for tiled images and strip arrays otherwise, and refuses tiles more
+	// than 16 pixels wider or higher than the image once they exceed 1024.
 	if tileWidth > 0 {
 		layout.BlockWidth = min(tileWidth, max(width, 1024)+16)
 		layout.BlockHeight = min(max(tileHeight, 0), max(height, 1024)+16)
-	} else if rowsPerStrip > 0 && rowsPerStrip < height {
-		layout.BlockHeight = rowsPerStrip
+		layout.offsets, layout.counts = tileOffsets, tileCounts
+	} else {
+		if rowsPerStrip > 0 && rowsPerStrip < height {
+			layout.BlockHeight = rowsPerStrip
+		}
+
+		layout.offsets, layout.counts = stripOffsets, stripCounts
 	}
 
 	// The decoder refuses tiles below 8x8 and block counts above math.MaxInt32/4.
@@ -447,21 +465,23 @@ func tiffValues(reader sizedReaderAt, order binary.ByteOrder, entry []byte, n in
 }
 
 // webpDecodeBytes estimates what x/image/webp allocates: 4:2:0 planes padded to macroblocks for a
-// lossy frame, plus an alpha plane and its lossless decode, or webpLosslessBytes per pixel.
-func webpDecodeBytes(reader io.ReaderAt, cfg image.Config) int64 {
+// lossy frame, plus an alpha plane and its lossless decode, or webpLosslessBytes per pixel. Without a
+// frame chunk, it returns the lossy planes every frame type needs.
+func webpDecodeBytes(reader sizedReaderAt, cfg image.Config) int64 {
 	width, height := int64(max(cfg.Width, 0)), int64(max(cfg.Height, 0))
 	lossless := width * height * webpLosslessBytes
 	lossy := (width + 15) / 16 * 16 * ((height + 15) / 16 * 16) * 3 / 2
 	alpha := width*height + lossless
 
+	// Chunk headers are read in order, as the decoder does, skipping each payload and its padding.
+	r := bufio.NewReader(io.NewSectionReader(reader, 12, max(reader.Size()-12, 0)))
+
 	var chunk [8]byte
 	hasAlpha := false
 
-	for offset, n := int64(12), 0; ; n++ {
-		if n > headerChunkLimit {
-			return lossy + alpha
-		} else if _, err := reader.ReadAt(chunk[:], offset); err != nil {
-			return lossy + alpha
+	for {
+		if _, err := io.ReadFull(r, chunk[:]); err != nil {
+			return lossy
 		}
 
 		switch string(chunk[:4]) {
@@ -478,6 +498,9 @@ func webpDecodeBytes(reader io.ReaderAt, cfg image.Config) int64 {
 		}
 
 		size := int64(binary.LittleEndian.Uint32(chunk[4:8]))
-		offset += 8 + size + size%2
+
+		if _, err := r.Discard(int(size + size%2)); err != nil {
+			return lossy
+		}
 	}
 }

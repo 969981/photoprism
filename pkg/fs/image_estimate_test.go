@@ -30,6 +30,7 @@ type tiffSpec struct {
 	Compression                  uint16
 	BigEndian                    bool
 	Inflate                      int    // Decompressed bytes per pixel of each block, 0 for the declared size.
+	DecoyTiles                   bool   // Add tile arrays to a strip image, pointing at a block of the declared size.
 	InflateLast                  bool   // Inflate only the last block.
 	SamplesTag                   uint32 // Value of SamplesPerPixel, 0 to omit the tag.
 }
@@ -147,6 +148,20 @@ func tiffStream(t *testing.T, s tiffSpec) []byte {
 		entries = append(entries, entry{277, 4, 1, s.SamplesTag})
 	}
 
+	if s.DecoyTiles {
+		decoy := uint32(buf.Len()) //nolint:gosec // G115: test stream
+		w := zlib.NewWriter(buf)
+		_, err := w.Write(make([]byte, rowBytes*blockH))
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+		size := uint32(buf.Len()) - decoy //nolint:gosec // G115: test stream
+		decoys, sizes := make([]uint32, n), make([]uint32, n)
+		for i := range decoys {
+			decoys[i], sizes[i] = decoy, size
+		}
+		entries = append(entries, entry{324, 4, n, blockValue(decoys)}, entry{325, 4, n, blockValue(sizes)})
+	}
+
 	if s.TileWidth > 0 {
 		entries = append(entries, entry{322, 4, 1, uint32(s.TileWidth)}, entry{323, 4, 1, uint32(s.TileWidth)}) //nolint:gosec // G115: test stream
 	} else if s.RowsPerStrip > 0 {
@@ -206,8 +221,8 @@ func encodeImage(t *testing.T, img image.Image, fn func(io.Writer, image.Image) 
 	return buf.Bytes()
 }
 
-// estimateOf returns the decode estimate of an image stream against the given budget.
-func estimateOf(t *testing.T, data []byte, budget int64) int64 {
+// estimateOf returns the decode estimate and allocated total of an image stream against the given budget.
+func estimateOf(t *testing.T, data []byte, budget int64) (int64, int64) {
 	t.Helper()
 
 	previous := MaxDecodeBytes
@@ -219,9 +234,9 @@ func estimateOf(t *testing.T, data []byte, budget int64) int64 {
 	require.NoError(t, err)
 	cfg, _, err := decodeConfig(reader, format)
 	require.NoError(t, err)
-	estimate, _, _ := imageDecodeBytes(reader, format, cfg)
+	estimate, allocated, _ := imageDecodeBytes(reader, format, cfg)
 
-	return estimate
+	return estimate, allocated
 }
 
 // TestImageDecodeBytes verifies that the estimate covers what the native decoders allocate.
@@ -236,6 +251,7 @@ func TestImageDecodeBytes(t *testing.T) {
 		"png-gray16-trns": pngWithChunk(t, encodeImage(t, image.NewGray16(rect), png.Encode), "tRNS", []byte{0, 0x80}),
 		"gif-interlaced":  readJpegFixture(t, "decode-interlaced.gif"),
 		"tiff-inflating":  tiffStream(t, tiffSpec{Width: 1001, Height: 753, Bits: 8, Samples: 1, Compression: 8, Inflate: 8}),
+		"tiff-decoy":      tiffStream(t, tiffSpec{Width: 1001, Height: 753, Bits: 8, Samples: 1, Compression: 8, Inflate: 8, DecoyTiles: true}),
 		"tiff-bilevel":    tiffStream(t, tiffSpec{Width: 1001, Height: 753, Bits: 1, Samples: 1, Compression: 8, Inflate: 8}),
 		"tiff-motorola":   tiffStream(t, tiffSpec{Width: 1001, Height: 753, Bits: 8, Samples: 3, Compression: 8, BigEndian: true}),
 		"png-rgb":         encodeImage(t, image.NewRGBA(rect), png.Encode),
@@ -250,6 +266,7 @@ func TestImageDecodeBytes(t *testing.T) {
 		"tiff-gray":       tiffStream(t, tiffSpec{Width: 1001, Height: 753, Bits: 8, Samples: 1, Compression: 8}),
 		"tiff-strips":     tiffStream(t, tiffSpec{Width: 1001, Height: 753, Bits: 8, Samples: 3, Compression: 8, RowsPerStrip: 16}),
 		"tiff-tiles":      tiffStream(t, tiffSpec{Width: 1001, Height: 753, Bits: 8, Samples: 3, Compression: 8, TileWidth: 128}),
+		"tiff-tiles16":    tiffStream(t, tiffSpec{Width: 1001, Height: 753, Bits: 8, Samples: 3, Compression: 8, TileWidth: 16}),
 		"tiff-packbits":   tiffStream(t, tiffSpec{Width: 1001, Height: 753, Bits: 8, Samples: 3, Compression: 32773}),
 		"tiff-lzw":        readJpegFixture(t, "decode-lzw.tif"),
 		"tiff-none":       tiffStream(t, tiffSpec{Width: 1001, Height: 753, Bits: 8, Samples: 3}),
@@ -264,7 +281,15 @@ func TestImageDecodeBytes(t *testing.T) {
 		allocated := allocBytes(func() { _, _, decodeErr = DecodeImageData(data) })
 		require.NoError(t, decodeErr, name)
 		// A budget just below the allocation makes compressed TIFF blocks be measured.
-		estimate := estimateOf(t, data, allocated-1)
+		estimate, total := estimateOf(t, data, allocated-1)
+		assert.LessOrEqual(t, allocated, total, name)
+		// Garbage dropped between many small blocks counts up to the output in the estimate.
+		if name == "tiff-tiles16" {
+			assert.Less(t, estimate, total, name)
+			assert.LessOrEqual(t, float64(total), float64(allocated)*1.4+2*MB, name)
+			continue
+		}
+		assert.Equal(t, total, estimate, name)
 		t.Logf("%s: allocated %d, estimated %d (%.2fx)", name, allocated, estimate, float64(estimate)/float64(allocated))
 		assert.LessOrEqual(t, allocated, estimate, name)
 		// The lossless WebP bound assumes the most expensive transforms.
@@ -301,7 +326,7 @@ func TestPngDecodeBytes(t *testing.T) {
 	assert.Equal(t, int64(40000+40000/8+2*101), transparent)
 	assert.Equal(t, int64(20000+20000/8+2*101), pngDecodeBytes(bytes.NewReader(interlaced), cfg))
 	t.Run("Truncated", func(t *testing.T) {
-		assert.Equal(t, int64(100*100*16), pngDecodeBytes(bytes.NewReader(gray[:20]), cfg))
+		assert.Zero(t, pngDecodeBytes(bytes.NewReader(gray[:20]), cfg))
 	})
 	t.Run("Gray16Transparent", func(t *testing.T) {
 		gray16 := encodeImage(t, image.NewGray16(rect), png.Encode)
@@ -316,12 +341,14 @@ func TestPngHasTransparency(t *testing.T) {
 	assert.True(t, pngHasTransparency(bytes.NewReader(pngWithChunk(t, gray, "tRNS", []byte{0, 1}))))
 	assert.False(t, pngHasTransparency(bytes.NewReader(pngWithChunk(t, gray, "tEXt", []byte("a\x00b")))))
 	assert.False(t, pngHasTransparency(bytes.NewReader(gray[:12])))
-	t.Run("ChunkLimit", func(t *testing.T) {
+	t.Run("ManyChunks", func(t *testing.T) {
+		// Every chunk before the image data is read, as the decoder does.
 		many := gray
-		for range headerChunkLimit + 1 {
+		for range 2000 {
 			many = pngWithChunk(t, many, "tEXt", nil)
 		}
-		assert.True(t, pngHasTransparency(bytes.NewReader(many)))
+		assert.False(t, pngHasTransparency(bytes.NewReader(many)))
+		assert.True(t, pngHasTransparency(bytes.NewReader(pngWithChunk(t, many, "tRNS", []byte{0, 1}))))
 	})
 }
 
@@ -425,11 +452,60 @@ func TestTiffDecodeBytes(t *testing.T) {
 		strip, blocks := int64(100*2*3), int64(25)
 		stripOutput := int64(100*50*4) + blocks*16
 		discarded := min(6*(blocks-1), stripOutput/strip+1)
-		assert.Equal(t, stripOutput+(6+discarded)*100*2*8+blocks*tiffReaderBytes, estimate(spec))
+		readers := min(blocks*tiffReaderBytes, stripOutput+tiffReaderBytes)
+		assert.Equal(t, stripOutput+(6+discarded)*100*2*8+readers, estimate(spec))
 		_, allocated := tiffDecodeBytes(bytes.NewReader(tiffStream(t, spec)), cfg)
 		assert.Equal(t, stripOutput+6*blocks*100*2*8+blocks*tiffReaderBytes, allocated)
-		setMaxDecodeBytes(t, 1<<20)
-		assert.Equal(t, stripOutput+(6+discarded)*strip+blocks*tiffReaderBytes, estimate(spec))
+		// Between the declared size and the decoder's limit, so the strips are measured.
+		setMaxDecodeBytes(t, 130000)
+		assert.Equal(t, stripOutput+(6+discarded)*strip+readers, estimate(spec))
+	})
+	t.Run("UnreadableOffsets", func(t *testing.T) {
+		// Blocks that cannot be measured are charged at their declared size, not refused at the limit.
+		data := tiffStream(t, tiffSpec{Width: 100, Height: 50, Bits: 8, Samples: 3, Compression: 8, RowsPerStrip: 16})
+		layout, err := readTiffLayout(bytes.NewReader(data), 100, 50)
+		require.NoError(t, err)
+		// The offsets entry points past the end of the file.
+		i := bytes.Index(data, layout.offsets)
+		require.Positive(t, i)
+		binary.LittleEndian.PutUint32(data[i+8:], uint32(len(data))) //nolint:gosec // G115: test stream
+		// Between the declared size and the decoder's limit, so the blocks would be measured.
+		setMaxDecodeBytes(t, 120000)
+		e, _ := tiffDecodeBytes(bytes.NewReader(data), cfg)
+		stripOutput := int64(100*50*4) + 4*16
+		assert.Equal(t, stripOutput+4*100*16*3+stripOutput+tiffReaderBytes, e)
+	})
+	t.Run("ManySmallBlocks", func(t *testing.T) {
+		// Decompressors and buffers dropped between blocks are reclaimed, so they count up to the
+		// output in the estimate and in full in the total allocated.
+		spec := tiffSpec{Width: 256, Height: 256, Bits: 8, Samples: 3, Compression: 5, TileWidth: 16}
+		tiles := int64(256)
+		tileOutput := int64(256*256*4) + tiles*16
+		e, a := tiffDecodeBytes(bytes.NewReader(tiffStream(t, spec)), image.Config{Width: 256, Height: 256, ColorModel: color.RGBAModel})
+		assert.Equal(t, tileOutput+4*16*16*8+tileOutput+tiffReaderBytes, e)
+		assert.Equal(t, tileOutput+4*16*16*8+tiles*tiffReaderBytes, a)
+		stripSpec := tiffSpec{Width: 256, Height: 256, Bits: 8, Samples: 3, RowsPerStrip: 1}
+		e, a = tiffDecodeBytes(bytes.NewReader(tiffStream(t, stripSpec)), image.Config{Width: 256, Height: 256, ColorModel: color.RGBAModel})
+		stripOutput := int64(256*256*4) + 256*16
+		assert.Equal(t, stripOutput+256*3+min(255*256*3, stripOutput), e)
+		assert.Equal(t, stripOutput+256*256*3, a)
+	})
+	t.Run("UnsupportedCompression", func(t *testing.T) {
+		// The decoder allocates the output before it reports a compression it does not support.
+		for _, compression := range []uint16{2, 6, 7, 34712} {
+			e, a := tiffDecodeBytes(bytes.NewReader(tiffStream(t, tiffSpec{Width: 100, Height: 50, Bits: 8, Samples: 3, Compression: compression})), cfg)
+			assert.Equal(t, output, e, compression)
+			assert.Equal(t, output, a, compression)
+		}
+		data := tiffStream(t, tiffSpec{Width: 1001, Height: 753, Bits: 16, Samples: 3, Compression: 7})
+		setMaxDecodeBytes(t, 4<<20)
+		_, _, err := DecodeImageData(data)
+		assert.ErrorIs(t, err, ErrImageTooLarge)
+		setMaxDecodeBytes(t, 64<<20)
+		_, _, err = DecodeImageData(data)
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, ErrImageTooLarge)
+		assert.ErrorContains(t, err, "compression value 7")
 	})
 	t.Run("DeclaredAboveBudget", func(t *testing.T) {
 		// Blocks are not measured when their declared size alone exceeds the budget.
@@ -437,9 +513,10 @@ func TestTiffDecodeBytes(t *testing.T) {
 		assert.Equal(t, output+4*block+tiffReaderBytes, estimate(tiffSpec{Width: 100, Height: 50, Bits: 8, Samples: 3, Compression: 8, Inflate: 6}))
 	})
 	t.Run("Fallback", func(t *testing.T) {
+		// Without a readable layout, nothing is estimated and the file is left to the decoder.
 		fallback, allocated := tiffDecodeBytes(bytes.NewReader([]byte("II*\x00\xff\xff\x00\x00")), cfg)
-		assert.Equal(t, output-16+4*100*50*8, fallback)
-		assert.Equal(t, fallback, allocated)
+		assert.Zero(t, fallback)
+		assert.Zero(t, allocated)
 	})
 	t.Run("SamplesTagOutOfRange", func(t *testing.T) {
 		hostile := estimate(tiffSpec{Width: 100, Height: 50, Bits: 16, Samples: 3, Compression: 32773, SamplesTag: 0xFFFFFFFF})
@@ -455,11 +532,19 @@ func TestWebpDecodeBytes(t *testing.T) {
 	assert.Equal(t, lossy, webpDecodeBytes(bytes.NewReader(readJpegFixture(t, "decode-lossy.webp")), cfg))
 	assert.Equal(t, lossy+1001*753+lossless, webpDecodeBytes(bytes.NewReader(readJpegFixture(t, "decode-alpha.webp")), cfg))
 	assert.Equal(t, lossless, webpDecodeBytes(bytes.NewReader(readJpegFixture(t, "decode-lossless.webp")), cfg))
-	assert.Equal(t, lossy+1001*753+lossless, webpDecodeBytes(bytes.NewReader([]byte("RIFF")), cfg))
+	assert.Equal(t, lossy, webpDecodeBytes(bytes.NewReader([]byte("RIFF")), cfg))
 	t.Run("OddChunk", func(t *testing.T) {
 		// Chunks are padded to an even size, so an odd unknown chunk is skipped with its padding byte.
 		stream := append([]byte("RIFF\x00\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00"), make([]byte, 10)...)
 		stream = append(stream, "XTRA\x03\x00\x00\x00abc\x00VP8L\x00\x00\x00\x00"...)
+		assert.Equal(t, lossless, webpDecodeBytes(bytes.NewReader(stream), cfg))
+	})
+	t.Run("ManyChunks", func(t *testing.T) {
+		stream := append([]byte("RIFF\x00\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00"), make([]byte, 10)...)
+		for range 2000 {
+			stream = append(stream, "XTRA\x00\x00\x00\x00"...)
+		}
+		stream = append(stream, "VP8L\x00\x00\x00\x00"...)
 		assert.Equal(t, lossless, webpDecodeBytes(bytes.NewReader(stream), cfg))
 	})
 }
@@ -531,12 +616,13 @@ func TestCheckDecodeMemory(t *testing.T) {
 	})
 }
 
-// TestImageDecodeBytes_Saturates verifies that geometries no decoder accepts do not wrap the estimate.
+// TestImageDecodeBytes_Saturates verifies that geometries no decoder accepts are charged one byte per
+// pixel instead of a product that could wrap.
 func TestImageDecodeBytes_Saturates(t *testing.T) {
 	cfg := image.Config{Width: math.MaxInt32, Height: math.MaxInt32}
 	for _, format := range []imageFormat{imageFormatPNG, imageFormatGIF, imageFormatBMP, imageFormatTIFF, imageFormatWEBP} {
 		estimate, _, _ := imageDecodeBytes(bytes.NewReader(nil), format, cfg)
-		assert.Equal(t, int64(math.MaxInt64), estimate, format)
+		assert.Equal(t, int64(math.MaxInt32)*math.MaxInt32, estimate, format)
 	}
 	t.Run("PackBitsStrips", func(t *testing.T) {
 		// One-bit single-row PackBits strips just below the threshold must not wrap either.
@@ -546,7 +632,7 @@ func TestImageDecodeBytes_Saturates(t *testing.T) {
 		assert.Positive(t, estimate)
 		assert.Less(t, estimate, int64(math.MaxInt64))
 		estimate, _, _ = imageDecodeBytes(bytes.NewReader(data), imageFormatTIFF, image.Config{Width: 1 << 32, Height: 1<<25 - 1, ColorModel: color.GrayModel})
-		assert.Equal(t, int64(math.MaxInt64), estimate)
+		assert.Equal(t, int64(1<<32)*(1<<25-1), estimate)
 	})
 	t.Run("Gif", func(t *testing.T) {
 		estimate, allocated, desc := imageDecodeBytes(bytes.NewReader(nil), imageFormatGIF, image.Config{Width: 100, Height: 50})

@@ -310,6 +310,28 @@ func TestReadJpegHeader(t *testing.T) {
 		assert.True(t, h.AdobeRGB)
 		assert.Equal(t, int('R'), h.Components[0].ID)
 	})
+	t.Run("JFIF", func(t *testing.T) {
+		// The last APP0 and APP14 segments decide, as in the decoder.
+		stream := jpegFrameStream(0xC0, 64, 48, 0x11, 0x11, 0x11)
+		jfif := []byte{0xFF, 0xE0, 0x00, 0x07, 'J', 'F', 'I', 'F', 0}
+		other := []byte{0xFF, 0xE0, 0x00, 0x07, 'J', 'F', 'X', 'X', 0}
+		adobe := func(transform byte) []byte {
+			return []byte{0xFF, 0xEE, 0x00, 0x0E, 'A', 'd', 'o', 'b', 'e', 0, 100, 0, 0, 0, 0, transform}
+		}
+		with := func(segments ...[]byte) jpegHeader {
+			data := append([]byte{}, stream[:2]...)
+			for _, s := range segments {
+				data = append(data, s...)
+			}
+			return readJpegHeaderOf(t, append(data, stream[2:]...))
+		}
+		h := with(jfif, adobe(0))
+		assert.True(t, h.JFIF)
+		assert.True(t, h.AdobeRGB)
+		assert.False(t, with(jfif, other).JFIF)
+		assert.False(t, with(adobe(0), adobe(1)).AdobeRGB)
+		assert.True(t, with(adobe(1), adobe(0)).AdobeRGB)
+	})
 	t.Run("AdobeAfterScan", func(t *testing.T) {
 		// The decoder reads APP14 segments between scans too, so they are not only read before the frame.
 		stream := jpegFrameStream(0xC2, 64, 48, 0x11, 0x11, 0x11)
@@ -458,6 +480,10 @@ func TestJpegHeader_DecodeBytes(t *testing.T) {
 		ids.Components = []jpegComponent{{ID: 'R', H: 1, V: 1}, {ID: 'G', H: 1, V: 1}, {ID: 'B', H: 1, V: 1}}
 		assert.Equal(t, ycbcr.DecodeBytes()+4*64*48, adobe.DecodeBytes())
 		assert.Equal(t, ycbcr.DecodeBytes()+4*64*48, ids.DecodeBytes())
+		// A JFIF header makes Go decode three components as YCbCr either way.
+		adobe.JFIF, ids.JFIF = true, true
+		assert.Equal(t, ycbcr.DecodeBytes(), adobe.DecodeBytes())
+		assert.Equal(t, ycbcr.DecodeBytes(), ids.DecodeBytes())
 	})
 	t.Run("LargestFrame", func(t *testing.T) {
 		h := readJpegHeaderOf(t, jpegFrameStream(0xC2, 65535, 65535, 0x44, 0x11, 0x11))
@@ -499,81 +525,54 @@ func TestJpegChromaBytes(t *testing.T) {
 	})
 }
 
-// TestJpegWorstCaseBytes verifies that the fallback estimate covers any frame of the same geometry.
-func TestJpegWorstCaseBytes(t *testing.T) {
-	for _, tc := range []struct {
-		model   color.Model
-		factors []byte
-	}{
-		{color.GrayModel, []byte{0x11}},
-		{color.YCbCrModel, []byte{0x11, 0x11, 0x11}},
-		{color.CMYKModel, []byte{0x11, 0x11, 0x11, 0x11}},
-		{color.CMYKModel, []byte{0x22, 0x11, 0x11, 0x22}},
-		{color.YCbCrModel, []byte{0x44, 0x44, 0x44}},
-	} {
-		for _, size := range [][2]int{{1001, 753}, {12225, 12225}} {
-			frame := readJpegHeaderOf(t, jpegFrameStream(0xC2, size[0], size[1], tc.factors...))
-			frame.AdobeRGB = true
-			require.True(t, frame.Decodable())
-			assert.GreaterOrEqual(t, jpegWorstCaseBytes(image.Config{Width: size[0], Height: size[1], ColorModel: tc.model}), frame.DecodeBytes())
-		}
-	}
-	assert.Equal(t, int64(32*32*19+decodeOverhead), jpegWorstCaseBytes(image.Config{Width: -1}))
-}
-
 // TestCheckJpegDecode verifies that a JPEG is refused when its decode is estimated to exceed the budget.
 func TestCheckJpegDecode(t *testing.T) {
 	baseline := jpegFrameStream(0xC0, 12240, 12240, 0x11, 0x11, 0x11)
 	progressive := jpegFrameStream(0xC2, 12240, 12240, 0x11, 0x11, 0x11)
 	t.Run("BaselineAtLimit", func(t *testing.T) {
 		setMaxDecodeBytes(t, 1<<30)
-		estimate, err := CheckJpegDecode(bytes.NewReader(baseline), image.Config{})
+		estimate, err := CheckJpegDecode(bytes.NewReader(baseline))
 		assert.NoError(t, err)
 		assert.Equal(t, readJpegHeaderOf(t, baseline).DecodeBytes(), estimate)
 	})
 	t.Run("ProgressiveAboveBudget", func(t *testing.T) {
 		setMaxDecodeBytes(t, 1<<30)
-		estimate, err := CheckJpegDecode(bytes.NewReader(progressive), image.Config{})
+		estimate, err := CheckJpegDecode(bytes.NewReader(progressive))
 		assert.ErrorIs(t, err, ErrImageTooLarge)
 		assert.ErrorContains(t, err, "12240x12240 progressive JPEG needs an estimated 2145 MiB to decode, 1024 MiB available")
 		assert.Equal(t, readJpegHeaderOf(t, progressive).DecodeBytes(), estimate)
 	})
 	t.Run("Disabled", func(t *testing.T) {
 		setMaxDecodeBytes(t, 0)
-		estimate, err := CheckJpegDecode(bytes.NewReader(progressive), image.Config{})
+		estimate, err := CheckJpegDecode(bytes.NewReader(progressive))
 		assert.NoError(t, err)
 		assert.Positive(t, estimate)
 		// Without either limit, the stream is not read at all.
 		setMaxJpegScans(t, 0)
-		estimate, err = CheckJpegDecode(bytes.NewReader(progressive), image.Config{})
+		estimate, err = CheckJpegDecode(bytes.NewReader(progressive))
 		assert.NoError(t, err)
 		assert.Zero(t, estimate)
 	})
 	t.Run("Scans", func(t *testing.T) {
 		setMaxJpegScans(t, 2)
-		_, err := CheckJpegDecode(bytes.NewReader(jpegScans(3, nil)), image.Config{})
+		_, err := CheckJpegDecode(bytes.NewReader(jpegScans(3, nil)))
 		assert.ErrorIs(t, err, ErrImageTooComplex)
 	})
 	t.Run("UnreadableFrame", func(t *testing.T) {
-		// Without a frame header, the geometry the decoder reported bounds the estimate.
-		setMaxDecodeBytes(t, 1<<30)
-		estimate, err := CheckJpegDecode(bytes.NewReader(jpegScans(1, nil)), image.Config{})
+		// Without a frame header, nothing is estimated and the stream is left to the decoder.
+		setMaxDecodeBytes(t, 1)
+		estimate, err := CheckJpegDecode(bytes.NewReader(jpegScans(1, nil)))
 		assert.NoError(t, err)
 		assert.Zero(t, estimate)
-		cfg := image.Config{Width: 12240, Height: 12240, ColorModel: color.YCbCrModel}
-		estimate, err = CheckJpegDecode(bytes.NewReader(jpegScans(1, nil)), cfg)
-		assert.ErrorIs(t, err, ErrImageTooLarge)
-		assert.ErrorContains(t, err, "12240x12240 JPEG")
-		assert.Equal(t, jpegWorstCaseBytes(cfg), estimate)
 	})
 	t.Run("Nil", func(t *testing.T) {
-		estimate, err := CheckJpegDecode(nil, image.Config{})
+		estimate, err := CheckJpegDecode(nil)
 		assert.NoError(t, err)
 		assert.Zero(t, estimate)
 	})
 	t.Run("NotDecodable", func(t *testing.T) {
 		setMaxDecodeBytes(t, 1<<30)
-		estimate, err := CheckJpegDecode(bytes.NewReader(jpegFrameStream(0xC9, 12240, 12240, 0x11, 0x11, 0x11)), image.Config{Width: 12240, Height: 12240})
+		estimate, err := CheckJpegDecode(bytes.NewReader(jpegFrameStream(0xC9, 12240, 12240, 0x11, 0x11, 0x11)))
 		assert.NoError(t, err)
 		assert.Zero(t, estimate)
 	})
