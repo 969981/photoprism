@@ -58,11 +58,13 @@ func (w *Convert) tempPreview(f *MediaFile, budget *ConvertBudget) (fileName str
 	if f == nil || !f.Exists() || f.Empty() {
 		return "", nil, fmt.Errorf("convert: invalid media file")
 	}
+	logName := clean.Log(filepath.Base(f.FileName()))
+
 	if _, _, decodeErr := fs.DecodeImageFile(f.FileName()); decodeErr == nil {
 		return f.FileName(), func() {}, nil
+	} else if errors.Is(decodeErr, fs.ErrImageTooLarge) {
+		log.Infof("convert: %s in %s, creating a preview", decodeErr, logName)
 	}
-
-	logName := clean.Log(filepath.Base(f.FileName()))
 
 	tempDir, err := os.MkdirTemp(w.conf.TempPath(), "nsfw-preview-")
 	if err != nil {

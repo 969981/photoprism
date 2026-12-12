@@ -40,8 +40,8 @@ func vipsCheckPixels(img *vips.ImageRef, logName string) error {
 	return nil
 }
 
-// checkJpegPixels reads the geometry and structure of a JPEG stream and reports an error when
-// either exceeds a supported limit, leaving the reader positioned at the start either way.
+// checkJpegPixels reads the geometry, structure and estimated decode memory of a JPEG stream and reports
+// an error when one exceeds a supported limit, leaving the reader positioned at the start either way.
 func checkJpegPixels(reader io.ReadSeeker, logName string) error {
 	if _, err := reader.Seek(0, io.SeekStart); err != nil {
 		return err
@@ -62,13 +62,15 @@ func checkJpegPixels(reader io.ReadSeeker, logName string) error {
 		return fmt.Errorf("%w in %s", err, logName)
 	}
 
-	scanErr := fs.CheckJpegScans(reader)
+	estimate, checkErr := fs.CheckJpegDecode(reader, cfg)
 
 	if _, err := reader.Seek(0, io.SeekStart); err != nil {
 		return err
-	} else if scanErr != nil {
-		return fmt.Errorf("%w in %s", scanErr, logName)
+	} else if checkErr != nil {
+		return fmt.Errorf("%w in %s", checkErr, logName)
 	}
+
+	fs.PrepareDecode(estimate)
 
 	return nil
 }

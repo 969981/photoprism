@@ -473,8 +473,10 @@ func (c *Config) Propagate() {
 	SetAppLogLevel(c.LogLevel())
 
 	// Give the decoders a ceiling derived from the configured resolution limit, with headroom,
-	// so that raising the limit raises it and disabling it disables the check.
+	// so that raising the limit raises it and disabling it disables the check. The memory a
+	// decode is estimated to need is bounded by a share of the detected memory instead.
 	fs.MaxImagePixels = DecodeLimitPixels(c.ResolutionLimit())
+	fs.MaxDecodeBytes = DecodeLimitBytes(TotalMem)
 
 	// Configure thumbnail package.
 	thumb.Library = c.ThumbLibrary()

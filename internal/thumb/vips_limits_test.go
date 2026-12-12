@@ -11,6 +11,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"testing"
 
 	"github.com/davidbyttow/govips/v2/vips"
@@ -232,6 +234,42 @@ func TestCheckJpegPixels(t *testing.T) {
 		pos, err := f.Seek(0, io.SeekCurrent)
 		require.NoError(t, err)
 		assert.Zero(t, pos)
+	})
+	t.Run("DecodeMemory", func(t *testing.T) {
+		fs.MaxImagePixels = max
+		maxBytes := fs.MaxDecodeBytes
+		t.Cleanup(func() { fs.MaxDecodeBytes = maxBytes })
+		f, err := os.Open("testdata/progressive.jpg")
+		require.NoError(t, err)
+		defer f.Close()
+		assert.NoError(t, checkJpegPixels(f, "progressive.jpg"))
+		fs.MaxDecodeBytes = 1 << 20
+		err = checkJpegPixels(f, "progressive.jpg")
+		assert.ErrorIs(t, err, fs.ErrImageTooLarge)
+		assert.ErrorContains(t, err, "progressive JPEG needs an estimated")
+		assert.ErrorContains(t, err, "in progressive.jpg")
+		pos, err := f.Seek(0, io.SeekCurrent)
+		require.NoError(t, err)
+		assert.Zero(t, pos)
+	})
+	t.Run("CollectsBeforeLargeDecode", func(t *testing.T) {
+		fs.MaxImagePixels = max
+		previous, maxBytes := fs.MinDecodeCollectBytes, fs.MaxDecodeBytes
+		fs.MinDecodeCollectBytes, fs.MaxDecodeBytes = 1, 8<<20
+		// Automatic collections are paused, so that only the check can start one.
+		gcPercent := debug.SetGCPercent(-1)
+		t.Cleanup(func() {
+			fs.MinDecodeCollectBytes, fs.MaxDecodeBytes = previous, maxBytes
+			debug.SetGCPercent(gcPercent)
+		})
+		f, err := os.Open("testdata/progressive.jpg")
+		require.NoError(t, err)
+		defer f.Close()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		require.NoError(t, checkJpegPixels(f, "progressive.jpg"))
+		runtime.ReadMemStats(&after)
+		assert.Greater(t, after.NumGC, before.NumGC)
 	})
 	t.Run("LeavesTheReaderAtTheStart", func(t *testing.T) {
 		// decodeImage reads the same reader afterwards, so the guard must not consume it.

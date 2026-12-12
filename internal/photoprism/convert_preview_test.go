@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/photoprism/photoprism/internal/config"
+	"github.com/photoprism/photoprism/pkg/fs"
 	"github.com/photoprism/photoprism/pkg/proc"
 )
 
@@ -52,6 +53,24 @@ func TestConvert_TempPreview(t *testing.T) {
 		assert.Equal(t, mediaFile.FileName(), preview)
 		require.NotNil(t, cleanup)
 		cleanup()
+	})
+	t.Run("AboveDecodeMemory", func(t *testing.T) {
+		// A JPEG that would need more memory to decode than allowed is converted to a smaller preview.
+		maxBytes := fs.MaxDecodeBytes
+		fs.MaxDecodeBytes = 4 << 20
+		t.Cleanup(func() { fs.MaxDecodeBytes = maxBytes })
+		hook := captureLog(t)
+		mediaFile, err := NewMediaFile(filepath.Join("..", "..", "pkg", "fs", "testdata", "progressive-444.jpg"))
+		require.NoError(t, err)
+		preview, cleanup, err := converter.TempPreview(mediaFile)
+		require.NoError(t, err)
+		require.NotNil(t, cleanup)
+		assert.NotEqual(t, mediaFile.FileName(), preview)
+		assert.FileExists(t, preview)
+		cleanup()
+		messages := loggedMessages(hook, logrus.InfoLevel)
+		assert.Contains(t, strings.Join(messages, "\n"), "1001x753 progressive JPEG needs an estimated 12 MiB to decode, 4 MiB available) in progressive-444.jpg, creating a preview")
+		assertPreviewLogsBaseNames(t, messages)
 	})
 	t.Run("Nil", func(t *testing.T) {
 		_, cleanup, err := converter.TempPreview(nil)

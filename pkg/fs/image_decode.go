@@ -107,12 +107,17 @@ func decodeImage(reader *io.SectionReader) (image.Image, string, error) {
 		return nil, name, err
 	}
 
+	// A JPEG is also checked against the memory its encoding needs to decode.
 	if format == imageFormatJPEG {
-		if err = CheckJpegScans(reader); err != nil {
-			return nil, name, err
+		estimate, checkErr := CheckJpegDecode(reader, cfg)
+
+		if checkErr != nil {
+			return nil, name, checkErr
 		} else if _, err = reader.Seek(0, io.SeekStart); err != nil {
 			return nil, name, err
 		}
+
+		PrepareDecode(estimate)
 	}
 
 	switch format {
