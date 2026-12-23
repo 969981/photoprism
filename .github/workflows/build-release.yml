@@ -109,7 +109,21 @@ jobs:
           set -euo pipefail
           image="ghcr.io/969981/photoprism:dev-${SHA:0:12}-$ARCH"
           docker tag "photoprism-local:$ARCH" "$image"
-          docker push "$image"
+          # Retry only the transient registry error observed after successful layer uploads.
+          push_log="$(mktemp)"
+          trap 'rm -f "$push_log"' EXIT
+          for attempt in 1 2 3; do
+            if docker push "$image" 2>&1 | tee "$push_log"; then
+              break
+            else
+              rc=$?
+              if [ "$attempt" -eq 3 ] || ! grep -Fqi 'unknown blob' "$push_log"; then
+                exit "$rc"
+              fi
+              echo "::warning::GHCR returned unknown blob; retrying push (attempt $attempt/3)"
+              sleep "$((attempt * 10))"
+            fi
+          done
 
   publish:
     name: Publish GitHub Release and GHCR multiarch manifest
