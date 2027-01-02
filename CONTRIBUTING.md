@@ -47,6 +47,8 @@ You are welcome to use AI tools for research, drafting, or other supporting task
 
 Pull requests solving ["help wanted"](https://github.com/photoprism/photoprism/labels/help%20wanted) issues are the easiest to merge and the most helpful to us, as they allow us to spend more time on core functionality and other issues that are difficult for external contributors to work on. If you are new to this project, anything labeled ["easy"](https://github.com/photoprism/photoprism/labels/easy) may be a good first contribution.
 
+To keep reviews manageable, contributors with fewer than five merged pull requests can have only one open pull request at a time.
+
 **Be aware that reviewing, testing and finally merging pull requests requires significant resources on our side. It can therefore take several months if it is not just a small fix, especially if extensive testing is needed to prevent bugs from getting into our stable version.**
 
 ## Contributor License Agreement (CLA) ##
